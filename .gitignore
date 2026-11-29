@@ -38,8 +38,8 @@ FashionMNIST/
 *.ckpt
 *.onnx
 
-# Output directories and logs (keep publication figures directory tracked)
-outputs_exp*/
+# Output logs and publication figures are tracked for reproducibility;
+# large binary checkpoints remain ignored above (*.pt, *.pth, *.bin, *.ckpt).
 logs/
 *.log
 .system_generated/
@@ -75,4 +75,3 @@ TITAN_IEEE_TPAMI_Final_Manuscript.docx
 intermediate/
 manuscript_text.txt
 titan_bench_results/
-titan_tpami_figures/

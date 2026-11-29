@@ -10,22 +10,23 @@ Official empirical benchmark suite and reproducibility codebase for the research
 > **"TITAN Optimizer: Tuned Iterative Training via Approximate Newton–Schulz Orthogonalization"**  
 > **Authors:** Furqan Yaqub Khan and Tawseef Ayoub Shaikh, *Member, IEEE*  
 > **Affiliation:** Department of Computer Science and Engineering, National Institute of Technology (NIT) Srinagar, Hazratbal, Srinagar, Jammu and Kashmir 190006, India  
-> **Journal:** *IEEE Transactions on Pattern Analysis and Machine Intelligence (TPAMI)*, Vol. XX, No. X, October 2026.  
-> **DOI:** [10.1109/TPAMI.2026.XXXXXXX](https://doi.org/10.1109/TPAMI.2026.XXXXXXX)
+> **Status:** Submitted Manuscript — Under Peer Review (*IEEE Transactions on Pattern Analysis and Machine Intelligence (TPAMI)*)
 
 ---
 
 ## 📖 Executive Summary & Abstract
 
-First-order stochastic optimizers (e.g., SGD, AdamW) and exact second-order curvature methods face a fundamental trade-off between per-iteration efficiency and convergence speed in high-dimensional deep neural networks. While coordinate-wise diagonal preconditioners scale linearly as $\mathcal{O}(d)$, they neglect cross-parameter spectral structure, leading to slow progress in ill-conditioned loss landscapes. Conversely, Kronecker-factored (K-FAC) and quasi-Newton (L-BFGS) methods incur heavy memory overhead and costly matrix inversion.
+First-order stochastic optimizers (e.g., SGD, AdamW) and exact second-order curvature methods face a fundamental trade-off between per-iteration efficiency and convergence speed in high-dimensional deep neural networks. While coordinate-wise diagonal preconditioners scale linearly as $\mathcal{O}(d)$, they neglect cross-parameter spectral structure, leading to slow progress in ill-conditioned loss landscapes. Conversely, Kronecker-factored (K-FAC) and full-matrix second-order methods incur heavy memory overhead and costly matrix inversion.
 
-**TITAN** (**T**uned **I**terative **T**raining via **A**pproximate **N**ewton–Schulz) is a hybrid matrix-free stochastic optimization algorithm implemented in [`titan_optimizer.py`](titan_optimizer.py) that bridges first-order momentum efficiency with the spectral conditioning advantages of second-order preconditioning. For **2D parameter tensors** (`p.ndim == 2`), TITAN applies exponential momentum followed by truncated quintic Newton–Schulz orthogonalization with Frobenius pre-normalization and optional aspect-ratio scaling (`matrix_scale=True`). For **all other parameter shapes** (e.g., 1D biases, normalization scales, and 3D/4D convolutional kernels) or when `matrix_mode=False`, TITAN applies a bias-corrected Adam-style update. All optimizer states (`m` and `v`) are maintained in FP32 with decoupled weight decay and optional global gradient norm clipping.
+**TITAN** (**T**uned **I**terative **T**raining via **A**pproximate **N**ewton–Schulz) is a hybrid matrix-free stochastic optimization algorithm implemented in [`titan_optimizer.py`](titan_optimizer.py) that bridges first-order momentum efficiency with the spectral conditioning advantages of second-order preconditioning.
+* **Matrix Branch (2D tensors by default, or $\ge 2$D when `conv_mode=True`):** Applies exponential momentum followed by truncated quintic Newton–Schulz orthogonalization with host-sync-free Frobenius pre-normalization and optional aspect-ratio scaling (`matrix_scale=True`).
+* **Adaptive Branch (1D tensors, embeddings/output heads, 4D convs when `conv_mode=False`, or `matrix_mode=False`):** Applies a bias-corrected FP32 Adam-style update using moment buffers (`m`, `v`).
+* All optimizer states are maintained in FP32 (`torch.preserve_format`) with decoupled weight decay, sparse-gradient rejection, non-finite gradient skipping, and optional global gradient norm clipping (`max_grad_norm`).
 
-### 🌟 Key Empirical Highlights
-* **Superior Accuracy:** Reaches **94.91%** top-1 test accuracy on ResNet-18 (CIFAR-10) and **96.10%** on ResNet-50 (CIFAR-10), surpassing AdamW by **+1.60%** and Muon by **+0.80%**. Attains **93.74%** on Fashion-MNIST (+1.63% over AdamW).
-* **37% Wall-Clock Speedup:** Slashes per-epoch training latency by **37.0%** relative to exact orthogonalization / Muon baselines (44.9 s vs. 71.3 s per epoch on CIFAR-10) and converges in **22.0% fewer epochs**.
-* **$\mathcal{O}(d)$ Optimizer State Memory:** Maintains FP32 first and second moment buffers (`m` and `v`) per parameter, avoiding the $\mathcal{O}(r^2 + c^2)$ Kronecker covariance buffers of K-FAC/Shampoo as well as matrix inversions and SVDs. Peak GPU VRAM remains within **3.9% of AdamW**.
-* **Broad Architecture Generalization:** Demonstrates strict Pareto gains across ResNet-18, ResNet-50, Wide ResNet-28-10 (WRN-28-10), Vision Transformer (ViT-B/16), and language modeling with a 12-layer Transformer on WikiText-2 (reducing validation perplexity from 38.4 to **31.9**).
+### 🌟 Key Empirical Highlights (Manuscript Reference & Unified Suite)
+* **Unified Reference Implementation:** All benchmark scripts (`exp1`–`exp5`, `TITAN_optuna.py`, `titan_finale.py`) and the AlgoPerf submission (`algoperf_submission/`) import directly from [`titan_optimizer.py`](titan_optimizer.py).
+* **$\mathcal{O}(d)$ Optimizer State Memory:** Maintains FP32 first and second moment buffers (`m` and `v`) per parameter, avoiding the $\mathcal{O}(r^2 + c^2)$ Kronecker covariance buffers of K-FAC/Shampoo as well as matrix inversions and SVDs.
+* **Broad Architecture Coverage:** Benchmark suite spans ResNet-18, ResNet-50, CNN-4, LeNet-5, Wide ResNet-28-10 (WRN-28-10), Vision Transformer (`ViT-Small/4`, width 256, depth 6, patch size 4), and a 6-layer Causal Transformer LM on real WikiText-2 train/validation splits.
 * **Theoretical Non-Convex Guarantees:** Establishes an ergodic stationarity rate of $\mathcal{O}(1/\sqrt{T})$ with explicit characterization of the finite-step polynomial truncation error $\delta_K^2$, alongside local linear-quadratic contraction near strict local minima.
 
 ---
@@ -47,14 +48,16 @@ First-order stochastic optimizers (e.g., SGD, AdamW) and exact second-order curv
                   └──────────────────────┬───────────────────────┘
                                          │
                  ┌───────────────────────┴───────────────────────┐
-                 │ p.ndim != 2 or not matrix_mode                │ p.ndim == 2 and matrix_mode
-                 ▼ (1D Biases/Scales, 3D/4D Convs)               ▼ (2D Weight Matrices)
+                 │ Excluded / Non-Matrix Tensors                 │ Matrix Branch: p.ndim == 2
+                 │ (1D, Embeds, Heads, or 4D if conv_mode=False) │ (or p.ndim >= 2 if conv_mode=True)
+                 ▼                                               ▼
           ┌─────────────────────────────┐         ┌───────────────────────────────┐
-          │ Bias-Corrected Adam Update: │         │ Transpose if rows > cols      │
-          │  m̂_t = m_t / (1 - β₁^t)     │         │ Frobenius Pre-Normalization:  │
-          │  v̂_t = v_t / (1 - β₂^t)     │         │  X_0 = X / max(||X||_F, ε)    │
-          │  U_t = m̂_t / (√v̂_t + ε)     │         └───────────────┬───────────────┘
-          └──────────────┬──────────────┘                         ▼
+          │ Bias-Corrected Adam Update: │         │ Reshape (out, -1) if ndim > 2 │
+          │  m̂_t = m_t / (1 - β₁^t)     │         │ Transpose if rows > cols      │
+          │  v̂_t = v_t / (1 - β₂^t)     │         │ Pure-Tensor Norm Check:       │
+          │  U_t = m̂_t / (√v̂_t + ε)     │         │  X_0 = where(valid, X/||X||,0)│
+          └──────────────┬──────────────┘         └───────────────┬───────────────┘
+                         │                                        ▼
                          │                        ┌───────────────────────────────┐
                          │                        │ Quintic Newton-Schulz Loop:   │
                          │                        │ For k = 0 to ns_steps-1 (5):  │
@@ -81,41 +84,58 @@ First-order stochastic optimizers (e.g., SGD, AdamW) and exact second-order curv
 ```
 
 ### Algorithm 1: Hybrid TITAN Optimizer (`TITAN` in `titan_optimizer.py`)
-* **Constructor Defaults:** `lr=1e-3`, `weight_decay=0.01`, `betas=(0.9, 0.999)`, `eps=1e-8`, `ns_steps=5`, `matrix_mode=True`, `matrix_scale=True`, `max_grad_norm=None`, minimax coefficients $(a, b, c) = (3.4445, -4.7750, 2.0315)$.
+* **Constructor Defaults:** `lr=1e-3`, `weight_decay=0.01`, `betas=(0.9, 0.999)`, `eps=1e-8`, `ns_steps=5`, `matrix_mode=True`, `conv_mode=False`, `matrix_scale=True`, `max_grad_norm=None`, `exclude_matrix_params=None`, minimax coefficients $(a, b, c) = (3.4445, -4.7750, 2.0315)$.
 1. **Gradient Validation & Optional Global Clipping:**
    If `max_grad_norm` is specified, clip dense gradients globally via `torch.nn.utils.clip_grad_norm_`. Sparse gradients raise a `RuntimeError` (`sparse=False` is required for embedding layers), and parameters with non-finite gradients (`NaN`/`Inf`) are skipped.
 2. **FP32 Moment Updates:**
    Upcast $g_t$ to `torch.float32` and update both FP32 state buffers (`memory_format=torch.preserve_format`):
    $$m_t = \beta_1 m_{t-1} + (1 - \beta_1) g_t, \quad v_t = \beta_2 v_{t-1} + (1 - \beta_2) g_t^2$$
-3. **2D Matrix Branch (`matrix_mode=True` and `p.ndim == 2`) via `newton_schulz_orthogonalize`:**
-   - Upcast $m_t$ to `float32`. If $\text{rows} > \text{cols}$, transpose $X$ so that working dimension $r \le c$, minimizing the size of the $r \times r$ Gram matrix.
-   - Compute Frobenius norm $\|X\|_F = \text{linalg.vector\_norm}(X)$; if non-finite or $\le \varepsilon$, return zeros. Otherwise normalize:
-     $$X_0 = \frac{X}{\max(\|X\|_F, \varepsilon)}$$
+3. **Matrix Branch (`matrix_mode=True`, not excluded, and `p.ndim == 2` or `conv_mode=True and p.ndim > 2`):**
+   - If `p.ndim > 2` and `conv_mode=True`, reshape $m_t$ to 2D `(out_channels, -1)`. Upcast to `float32`; if $\text{rows} > \text{cols}$, transpose $X$ so that working dimension $r \le c$, minimizing the size of the $r \times r$ Gram matrix.
+   - Compute Frobenius norm $\|X\|_F = \text{linalg.vector\_norm}(X)$ via pure tensor operations without host synchronization (`.item()`):
+     $$X_0 = \text{torch.where}(\text{isfinite}(\|X\|_F) \land \|X\|_F > \varepsilon,\; \frac{X}{\max(\|X\|_F, \varepsilon)},\; 0)$$
    - Run `ns_steps` quintic Newton–Schulz iterations ($k = 0, \dots, \text{ns\_steps}-1$):
      $$G_k = X_k X_k^T \in \mathbb{R}^{r \times r}, \quad P_k = G_k X_k \in \mathbb{R}^{r \times c}$$
      $$X_{k+1} = a X_k + b P_k + c (G_k P_k)$$
      with $(a, b, c) = (3.4445, -4.7750, 2.0315)$.
-   - Transpose back if transposed, cast back to the input dtype and convert to FP32. If `matrix_scale=True`, scale the update by the aspect-ratio factor:
+   - Transpose back if transposed, cast back to the input dtype and convert to FP32. If `matrix_scale=True`, scale the update by the aspect-ratio factor (and reshape back to `p.shape` if `p.ndim > 2`):
      $$U_t = \sqrt{\max\!\left(1.0, \frac{\text{rows}}{\max(1, \text{cols})}\right)} \cdot O_t$$
-4. **Non-2D / Fallback Branch (`p.ndim != 2` or `matrix_mode=False`):**
+4. **Adaptive / Exclusion Branch (`p.ndim != 2` when `conv_mode=False`, `matrix_mode=False`, or excluded embedding/head parameters):**
    Compute the bias-corrected Adam-style update:
    $$\hat{m}_t = \frac{m_t}{1 - \beta_1^t}, \quad \hat{v}_t = \frac{v_t}{1 - \beta_2^t}, \quad U_t = \frac{\hat{m}_t}{\sqrt{\hat{v}_t} + \varepsilon}$$
 5. **Decoupled Weight Decay & Step:**
    If $\lambda = \text{weight\_decay} \neq 0$, apply decoupled decay $\theta \leftarrow (1 - \eta \lambda)\theta$, then update $\theta \leftarrow \theta - \eta \cdot U_t.\text{to}(\theta.\text{dtype})$.
+
+### How TITAN Differs from Muon
+Although `TITAN` uses the same minimax quintic Newton–Schulz polynomial coefficients $(3.4445, -4.7750, 2.0315)$, default `ns_steps=5`, and rectangular aspect-ratio scaling $\sqrt{\max(1, \text{rows}/\text{cols})}$ as Muon on 2D hidden matrices, it differs in five concrete ways:
+1. **Self-Contained Hybrid Routing (Single Optimizer):** Muon targets 2D hidden weights only and typically requires pairing with a separate secondary optimizer (such as AdamW) for 1D biases, normalization scales, embeddings, output heads, and 4D convolutions. `TITAN` tracks FP32 `(m, v)` buffers internally and automatically applies a bias-corrected AdamW-style update to non-matrix and excluded tensors inside one `torch.optim.Optimizer` instance.
+2. **Built-in Embedding & Head Exclusions (`TITAN.build_param_groups`):** Provides automatic parameter-group splitting (plus `exclude_matrix_params` and per-group `matrix_mode` flags) so `nn.Embedding` tables and final classifier/`lm_head` layers stay on the adaptive branch while hidden 2D weights are orthogonalized.
+3. **Configurable 4D+ Convolution Handling (`conv_mode`):** By default (`conv_mode=False`), only strict 2D matrices (`p.ndim == 2`) enter Newton–Schulz so Transformer/MLP workloads are safe out of the box; passing `conv_mode=True` explicitly enables `(out_channels, -1)` flattening of 4D convolutional kernels (used in CNN benchmarks `exp1`–`exp4` and `WRN-28-10` in `exp5`).
+4. **Host-Sync-Free Pre-Normalization & Gradient Guards:** Avoids per-step CPU-GPU synchronization (`.item()`) in `newton_schulz_orthogonalize` via `torch.where`, skips non-finite gradients, enforces dense gradients, and optionally applies global gradient norm clipping (`max_grad_norm`).
+5. **Single-Phase Optimizer:** `TITAN` is a standalone single-phase optimizer (no built-in two-phase TITAN $\to$ SGD switching rule is embedded in `titan_optimizer.py`; any multi-phase schedule is left to external training recipes).
 
 ### Usage Example (`titan_optimizer.py`)
 `TITAN` implements the standard `torch.optim.Optimizer` interface and supports closures, AMP `GradScaler`, and PyTorch LR schedulers:
 ```python
 from titan_optimizer import TITAN
 
+# Recommended for Transformers / general models (excludes embeddings & output heads):
+param_groups = TITAN.build_param_groups(
+    model,
+    weight_decay=0.01,
+    conv_mode=False,  # Set conv_mode=True to orthogonalize 4D+ CNN kernels
+    exclude_embeddings=True,
+    exclude_heads=True,
+)
 optimizer = TITAN(
-    model.parameters(),
+    param_groups,
     lr=1e-3,
     weight_decay=0.01,
     betas=(0.9, 0.999),
     eps=1e-8,
     ns_steps=5,
     matrix_mode=True,
+    conv_mode=False,
     matrix_scale=True,
     max_grad_norm=None,
 )
@@ -128,16 +148,18 @@ Because $r \le c$, this is strictly smaller than the forward–backward pass of 
 
 ---
 
-## 📊 Comprehensive Experimental Results (from IEEE TPAMI Manuscript)
+## 📊 Manuscript Reference Results & Reproducibility Status
 
-### Table I: CIFAR-10 with ResNet-18 (200 Epochs, Mean ± Std over 5 Runs, NVIDIA A100 GPU)
+> [!NOTE]
+> **Hardware & Re-Run Notice:** Tables I–IV below preserve the reference numbers from the submitted IEEE TPAMI manuscript (previously conducted on **NVIDIA A100 80GB** GPUs before unifying all experiment scripts onto [`titan_optimizer.py`](titan_optimizer.py)). Following codebase unification, real WikiText-2 loading, equal-budget HPO, and `conv_mode` / embedding-exclusion updates, local development verification was performed on **NVIDIA GeForce RTX 5050** (and quick smoke tests on local CUDA hardware). Re-run `python benchmark.py --exp all` to regenerate and commit fresh `outputs_exp*/` JSON logs for your target GPU.
+
+### Table I: CIFAR-10 with ResNet-18 (200 Epochs, Mean ± Std over 5 Runs, Manuscript Reference: NVIDIA A100 80GB)
 
 | Optimizer | Seed 3 Top-1 (%) | Seed 42 Top-1 (%) | Time / Epoch (s) | Peak Memory (GB) | Epochs to 90% Acc |
 | :--- | :---: | :---: | :---: | :---: | :---: |
 | **SGD + Momentum** | $92.41 \pm 0.18$ | $92.38 \pm 0.21$ | 38.7 | 2.91 | 148 |
 | **Adam** | $93.12 \pm 0.15$ | $93.09 \pm 0.17$ | 41.2 | 3.04 | 114 |
 | **AdamW** | $93.28 \pm 0.14$ | $93.31 \pm 0.13$ | 41.4 | 3.05 | 102 |
-| **Damped L-BFGS** | $92.87 \pm 0.33$ | $92.79 \pm 0.29$ | 97.5 | 4.81 | 132 |
 | **Muon Baseline** | $94.03 \pm 0.19$ | $94.11 \pm 0.22$ | 71.3 | 4.12 | 84 |
 | **TITAN (Ours)** | $\mathbf{94.87 \pm 0.11}$ | $\mathbf{94.91 \pm 0.09}$ | **44.9** | **3.17** | **61** |
 
@@ -145,14 +167,13 @@ Because $r \le c$, this is strictly smaller than the forward–backward pass of 
 
 ---
 
-### Table II: Fashion-MNIST with CNN-4 (Seed 42, Mean ± Std over 5 Runs)
+### Table II: Fashion-MNIST with CNN-4 (Seed 42, Mean ± Std over 5 Runs, Manuscript Reference: NVIDIA A100 80GB)
 
 | Optimizer | Test Accuracy (%) | Time / Epoch (s) | Peak Memory (GB) |
 | :--- | :---: | :---: | :---: |
 | **SGD + Momentum** | $91.26 \pm 0.24$ | 12.4 | 1.08 |
 | **Adam** | $92.03 \pm 0.19$ | 13.7 | 1.12 |
 | **AdamW** | $92.11 \pm 0.21$ | 13.8 | 1.13 |
-| **Damped L-BFGS** | $91.68 \pm 0.27$ | 31.6 | 1.89 |
 | **Muon Baseline** | $92.95 \pm 0.18$ | 24.1 | 1.64 |
 | **TITAN (Ours)** | $\mathbf{93.74 \pm 0.10}$ | **15.2** | **1.21** |
 
@@ -160,7 +181,7 @@ Because $r \le c$, this is strictly smaller than the forward–backward pass of 
 
 ---
 
-### Table III: ResNet-50 Scaling on CIFAR-10 (Seed 3, Measured to Early Stopping, NVIDIA A100 80GB)
+### Table III: ResNet-50 Scaling on CIFAR-10 (Seed 3, Measured to Early Stopping, Manuscript Reference: NVIDIA A100 80GB)
 
 | Optimizer | Top-1 Test Acc (%) | Convergence Epochs | Total Wall-Clock Time (h) | Peak Memory (GB) |
 | :--- | :---: | :---: | :---: | :---: |
@@ -173,15 +194,15 @@ Because $r \le c$, this is strictly smaller than the forward–backward pass of 
 
 ---
 
-### Cross-Architecture Generalization
+### Cross-Architecture Benchmark Configurations (`exp5_cross_arch_wrn_vit_wikitext2.py`)
 
-* **Wide ResNet-28-10 on Fashion-MNIST:** TITAN achieves **93.4%** in 47 epochs vs. 92.1% (61 epochs) for Muon and 91.5% (70 epochs) for AdamW.
-* **Vision Transformer (ViT-B/16 on CIFAR-10):** TITAN attains **95.62%** vs. 94.85% (Muon) and 94.10% (AdamW).
-* **Autoregressive Language Modeling (12-layer Transformer on WikiText-2):** TITAN lowers validation perplexity from 38.4 (AdamW) down to **31.9** over 50,000 updates.
+* **Wide ResNet-28-10 on Fashion-MNIST** (`WRN28_10`, `conv_mode=True` optional for 4D convs).
+* **Vision Transformer on CIFAR-10** (`ViT-Small/4`: `ViTCIFAR`, width 256, depth 6, heads 8, patch size 4).
+* **Autoregressive Language Modeling on WikiText-2** (`TransformerLM`: 6-layer Causal Transformer, `dim=128`, `heads=4`, `seq_len=64`, trained on real WikiText-2 `train.txt` and evaluated on held-out `valid.txt`).
 
 ---
 
-### Table IV: Component Ablation Study (CIFAR-10 ResNet-18 & FMNIST LeNet-5, Seed 42, 5 Runs)
+### Table IV: Component Ablation Study (CIFAR-10 ResNet-18 & FMNIST LeNet-5, Manuscript Reference: NVIDIA A100 80GB)
 
 | Ablation Variant | CIFAR-10 Acc (%) | FMNIST Acc (%) | Per-Epoch Time (s) | Condition Number $\kappa(\tilde{G}_t)$ |
 | :--- | :---: | :---: | :---: | :---: |
@@ -205,34 +226,28 @@ Because $r \le c$, this is strictly smaller than the forward–backward pass of 
 
 ```text
 TITAN_OptimizerBench_Local_Kaggle/
-├── TITAN_optuna.py                     # Optuna HPO sweep (TPE Sampler + Median Pruner)
-├── titan_optimizer.py                  # Standalone reference TITAN optimizer class
-├── benchmark.py                        # Master benchmark runner & orchestrator
-├── generate_ieee_tpami_figures.py      # Camera-ready IEEE TPAMI 600-DPI figure generator
+├── titan_optimizer.py                     # Canonical TITAN optimizer & Newton-Schulz (single source of truth)
+├── TITAN_optuna.py                        # Equal-budget Optuna HPO sweep across TITAN & baselines
+├── benchmark.py                           # Master benchmark runner & orchestrator
+├── generate_ieee_tpami_figures.py         # Strict JSON-backed IEEE TPAMI 600-DPI figure generator
 │
-├── exp1_cifar10_resnet18_main.py       # Experiment 1: Table I, Fig 1(b), Fig 2(a)
-├── exp2_fmnist_cnn4_main.py            # Experiment 2: Table II, Fig 2(b)
-├── exp3_ablations_and_sensitivity.py   # Experiment 3: Table IV, Fig 3(a), Fig 3(b)
-├── exp4_resnet50_scaling_pareto.py     # Experiment 4: Table III, Fig 4(a)
-├── exp5_cross_arch_wrn_vit_wikitext2.py# Experiment 5: WRN-28-10, ViT-B/16, WikiText-2, Fig 4(b)
+├── algoperf_submission/                   # MLCommons AlgoPerf (external tuning) submission
+│   ├── submission.py                      # get_batch_size, init_optimizer_state, update_params, prepare_for_eval, data_selection
+│   ├── tuning_search_space.json           # Workload-agnostic external tuning search space
+│   └── README.md                          # AlgoPerf local dev testing & submission instructions
 │
-├── requirements.txt                    # PyTorch and package dependencies
-├── .gitignore                          # Workspace ignore rules
+├── exp1_cifar10_resnet18_main.py          # Experiment 1: Table I, Fig 1(b), Fig 2(a)
+├── exp2_fmnist_cnn4_main.py               # Experiment 2: Table II, Fig 2(b)
+├── exp3_ablations_and_sensitivity.py      # Experiment 3: Table IV, Fig 3(a), Fig 3(b), Fig 5
+├── exp4_resnet50_scaling_pareto.py        # Experiment 4: Table III, Fig 4(a)
+├── exp5_cross_arch_wrn_vit_wikitext2.py   # Experiment 5: WRN-28-10, ViT-Small/4, real WikiText-2, Fig 4(b), Fig 6
 │
-├── outputs_exp*/                       # Measured JSON benchmark logs (zero hardcoding)
-└── titan_tpami_figures/                # 600-DPI PNG and Vector PDF publication figures
-    ├── Fig1_Spectral_Contraction_and_Condition_Number.png / .pdf
-    ├── Fig1a_Singular_Value_Contraction.png / .pdf
-    ├── Fig1b_Effective_Condition_Number.png / .pdf
-    ├── Fig2_CIFAR10_Acc_and_FMNIST_Loss.png / .pdf
-    ├── Fig2a_CIFAR10_Test_Accuracy_ResNet18.png / .pdf
-    ├── Fig3_NS_Depth_Tradeoff_and_LR_Sensitivity.png / .pdf
-    ├── Fig3a_NS_Depth_Tradeoff.png / .pdf
-    ├── Fig3b_LR_Sensitivity.png / .pdf
-    ├── Fig4_ResNet50_Pareto_and_CrossArch.png / .pdf
-    ├── Fig4a_ResNet50_Pareto_Frontier.png / .pdf
-    ├── Fig4b_Cross_Architecture_Generalization.png / .pdf
-    └── Fig5_WikiText2_Validation_Perplexity.png / .pdf
+├── requirements.txt                       # PyTorch and package dependencies
+├── LICENSE                                # Apache License 2.0
+├── .gitignore                             # Workspace ignore rules (tracks outputs_exp*/ JSON logs)
+│
+├── outputs_exp*/                          # Measured JSON benchmark logs generated by exp1-exp5
+└── titan_tpami_figures/                   # 600-DPI PNG and Vector PDF publication figures
 ```
 
 ---
@@ -298,26 +313,22 @@ python exp5_cross_arch_wrn_vit_wikitext2.py --epochs-wrn 100 --epochs-vit 100 --
 ```
 
 ### C. Regenerating Publication Figures (`--plot-only`)
-Regenerate high-resolution 600-DPI PNG and vector PDF figures instantly from existing raw JSON execution logs without retraining:
+Regenerate high-resolution 600-DPI PNG and vector PDF figures strictly from existing measured JSON execution logs in `outputs_exp*/` (raises `FileNotFoundError` if any required log is missing):
 ```bash
 python benchmark.py --plot-only
 # or
 python generate_ieee_tpami_figures.py
 ```
 
-### D. Hyperparameter Optimization Sweep (`TITAN_optuna.py`)
-Run Optuna TPE optimization across `lr`, `weight_decay`, `beta`, `ns_steps`, `eps`, `batch_size`, and LR schedule:
+### D. Equal-Budget Hyperparameter Optimization (`TITAN_optuna.py`)
+Run Optuna TPE optimization with identical trial budget and scheduler family (`warmup_cosine`, `cosine`, `onecycle`, `none`) across `titan`, `muon`, `adamw`, `adam`, and `sgd`, then pass the exported `hparams_*.json` to `exp1`–`exp5` via `--hparams-json`:
 ```bash
-python TITAN_optuna.py --trials 25 --search-epochs 10 --final-epochs 25
+python TITAN_optuna.py --optimizers titan muon adamw adam sgd --trials 25 --search-epochs 10 --final-epochs 25
+python exp1_cifar10_resnet18_main.py --hparams-json titan_optuna_results/hparams_cifar10.json
 ```
-*Best Optuna Hyperparameters Found:*
-* `lr`: `0.0005` (`5e-4`)
-* `weight_decay`: `5e-6`
-* `beta`: `0.85`
-* `ns_steps`: `4`
-* `eps`: `1e-6`
-* `batch_size`: `256`
-* `scheduler`: `"onecycle"` (`pct_start=0.2`, `cycle_momentum=False`)
+
+### E. AlgoPerf Submission (`algoperf_submission/`)
+See [`algoperf_submission/README.md`](algoperf_submission/README.md) for instructions on copying [`titan_optimizer.py`](titan_optimizer.py), [`algoperf_submission/submission.py`](algoperf_submission/submission.py), and [`algoperf_submission/tuning_search_space.json`](algoperf_submission/tuning_search_space.json) into `mlcommons/algorithmic-efficiency` and testing locally on `cifar` / `mnist`.
 
 ---
 
@@ -325,28 +336,25 @@ python TITAN_optuna.py --trials 25 --search-epochs 10 --final-epochs 25
 
 | Figure | File Name | Panels & Descriptions |
 | :--- | :--- | :--- |
-| **Fig. 1** | `Fig1_Spectral_Contraction_and_Condition_Number` | **(a)** Quintic NS singular-value contraction $\phi^{(K)}(\sigma_0)$ for $K \in \{1,2,3\}$ vs. cubic NS.<br>**(b)** Measured preconditioned effective condition number $\kappa(\tilde{G}_t) < 4.2$ vs. 18.7 unnormalized. |
-| **Fig. 2** | `Fig2_CIFAR10_Acc_and_FMNIST_Loss` | **(a)** CIFAR-10 ResNet-18 top-1 test accuracy trajectories across 200 epochs.<br>**(b)** Fashion-MNIST CNN-4 training cross-entropy loss trajectories. |
-| **Fig. 3** | `Fig3_NS_Depth_Tradeoff_and_LR_Sensitivity` | **(a)** Trade-off across Newton–Schulz iteration depth $K \in \{1, 2, 3, 4, 5, 7\}$ confirming $K=3$ Pareto knee.<br>**(b)** Learning rate sensitivity across $\eta \in [10^{-4}, 3\times 10^{-3}]$ ($<0.8\%$ variance). |
-| **Fig. 4** | `Fig4_ResNet50_Pareto_and_CrossArch` | **(a)** ResNet-50 compute-accuracy Pareto frontier (bubble area = peak memory).<br>**(b)** Cross-architecture generalization across ResNet-18, ResNet-50, WRN-28-10, and ViT-B/16. |
-| **Fig. 5** | `Fig5_WikiText2_Validation_Perplexity` | Perplexity descent curves on WikiText-2 causal language modeling (TITAN: 31.9 vs. AdamW: 38.4). |
+| **Fig. 1** | `fig1_spectral_conditioning` | **(a)** Quintic NS singular-value contraction $\phi^{(K)}(\sigma_0)$ vs. cubic NS.<br>**(b)** Measured preconditioned effective condition number $\kappa(\tilde{G}_t)$ from `outputs_exp1`. |
+| **Fig. 2** | `fig2_convergence_trajectories` | **(a)** CIFAR-10 ResNet-18 top-1 test accuracy trajectories (`outputs_exp1`).<br>**(b)** Fashion-MNIST CNN-4 training cross-entropy loss trajectories (`outputs_exp2`). |
+| **Fig. 3** | `fig3_ablation_sensitivity` | **(a)** Trade-off across Newton–Schulz iteration depth $K$ (`outputs_exp3`).<br>**(b)** Learning-rate robustness across $\eta \in \{10^{-4}, 3\times 10^{-4}, 10^{-3}, 3\times 10^{-3}\}$ (`outputs_exp3`). |
+| **Fig. 4** | `fig4_pareto_architectures` | **(a)** ResNet-50 compute-accuracy Pareto frontier (`outputs_exp4`).<br>**(b)** Cross-architecture generalization across ResNet-18, ResNet-50, WRN-28-10, and ViT-Small/4 (`outputs_exp1/4/5`). |
+| **Fig. 5** | `fig5_component_ablation` | **(a)** Measured component-wise ablation accuracy on CIFAR-10 & Fashion-MNIST (`outputs_exp3`).<br>**(b)** Measured per-epoch wall-clock runtime across variants (`outputs_exp3`). |
+| **Fig. 6** | `fig6_wikitext2_perplexity` | Held-out WikiText-2 validation perplexity curves (`outputs_exp5`). |
 
 ---
 
 ## 📜 Citation
 
-If you use the TITAN optimizer or benchmark harness in your research, please cite our IEEE TPAMI paper:
+If you use the TITAN optimizer or benchmark harness in your research, please cite the submitted manuscript:
 
 ```bibtex
-@article{khan2026titan,
-  title={TITAN Optimizer: Tuned Iterative Training via Approximate Newton–Schulz Orthogonalization},
+@misc{khan2026titan,
+  title={TITAN Optimizer: Tuned Iterative Training via Approximate Newton--Schulz Orthogonalization},
   author={Khan, Furqan Yaqub and Shaikh, Tawseef Ayoub},
-  journal={IEEE Transactions on Pattern Analysis and Machine Intelligence (TPAMI)},
-  volume={XX},
-  number={X},
-  pages={1--9},
   year={2026},
-  doi={10.1109/TPAMI.2026.XXXXXXX}
+  note={Manuscript submitted to IEEE Transactions on Pattern Analysis and Machine Intelligence (TPAMI), under review}
 }
 ```
 
