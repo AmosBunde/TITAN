@@ -1,0 +1,45 @@
+{
+  "titan": {
+    "batch_size": 64,
+    "scheduler": "cosine",
+    "label_smoothing": 0.009767211400638388,
+    "lr": 0.006165715816410952,
+    "weight_decay": 5.762487216478604e-05,
+    "beta": 0.8219668822720603,
+    "ns_steps": 3,
+    "eps": 1e-07
+  },
+  "muon": {
+    "batch_size": 64,
+    "scheduler": "onecycle",
+    "label_smoothing": 0.029122914019804193,
+    "lr": 0.0042902019080966886,
+    "weight_decay": 3.6138942712165278e-06,
+    "beta": 0.8525860367363393,
+    "ns_steps": 3
+  },
+  "adamw": {
+    "batch_size": 64,
+    "scheduler": "onecycle",
+    "label_smoothing": 0.08287375091519295,
+    "lr": 0.0005170191786366995,
+    "weight_decay": 1.329652145729951e-05,
+    "beta1": 0.9042696083158248
+  },
+  "adam": {
+    "batch_size": 64,
+    "scheduler": "onecycle",
+    "label_smoothing": 0.08287375091519295,
+    "lr": 0.0005170191786366995,
+    "weight_decay": 1.329652145729951e-05,
+    "beta1": 0.9042696083158248
+  },
+  "sgd": {
+    "batch_size": 64,
+    "scheduler": "onecycle",
+    "label_smoothing": 0.08287375091519295,
+    "lr": 0.021544249914593028,
+    "weight_decay": 1.329652145729951e-05,
+    "momentum": 0.8814044124737372
+  }
+}

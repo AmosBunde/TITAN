@@ -1,0 +1,12 @@
+{
+  "exp2_cnn4_bs256_titan": 4.449,
+  "exp4_r50_bs256_titan": 64.485,
+  "exp5_wrn_bs256_titan": 110.851,
+  "exp5_vit_bs256_titan": 17.466,
+  "exp5_lm_bs256_titan": 11.384,
+  "exp2_cnn4_bs256_adamw": 3.573,
+  "exp4_r50_bs256_adamw": 56.297,
+  "exp5_wrn_bs256_adamw": 100.626,
+  "exp5_vit_bs256_adamw": 14.555,
+  "exp5_lm_bs256_adamw": 9.211
+}
