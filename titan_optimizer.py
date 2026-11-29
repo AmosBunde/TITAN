@@ -5,9 +5,11 @@ from torch.optim import Optimizer
 
 
 def newton_schulz_orthogonalize(matrix, steps=5, eps=1e-7):
-    """Numerically safer Newton-Schulz orthogonalization of a 2D matrix."""
+    """Numerically safer Newton-Schulz orthogonalization of a 2D matrix without host sync."""
     if matrix.ndim != 2:
         raise ValueError("Expected a 2D matrix.")
+    if matrix.numel() == 0:
+        return torch.zeros_like(matrix)
 
     original_dtype = matrix.dtype
     x = matrix.float()
@@ -17,11 +19,10 @@ def newton_schulz_orthogonalize(matrix, steps=5, eps=1e-7):
     if transposed:
         x = x.T
 
+    # Pure tensor validity check avoids GPU->CPU synchronization (.item()).
     norm = torch.linalg.vector_norm(x)
-    if not torch.isfinite(norm) or norm.item() <= eps:
-        return torch.zeros_like(matrix)
-
-    x = x / norm.clamp_min(eps)
+    valid = torch.isfinite(norm) & (norm > eps)
+    x = torch.where(valid, x / norm.clamp_min(eps), torch.zeros_like(x))
 
     a, b, c = 3.4445, -4.7750, 2.0315
     for _ in range(int(steps)):
@@ -37,13 +38,17 @@ def newton_schulz_orthogonalize(matrix, steps=5, eps=1e-7):
 
 class TITAN(Optimizer):
     """
-    Hybrid optimizer:
-      * 2D parameters: exponential momentum + Newton-Schulz orthogonalization.
-      * Other parameter shapes: bias-corrected Adam-style update.
-      * FP32 optimizer state, decoupled weight decay and optional global clipping.
+    Hybrid spectral-adaptive optimizer:
+      * Matrix branch (2D parameters by default, or >=2D when conv_mode=True):
+        exponential momentum + quintic Newton-Schulz orthogonalization with
+        aspect-ratio scaling.
+      * Adaptive branch (non-matrix shapes, embeddings/heads, or matrix_mode=False):
+        bias-corrected FP32 Adam-style update with decoupled weight decay.
+      * Supports per-param-group overrides (`matrix_mode`, `conv_mode`, `matrix_scale`),
+        explicit `exclude_matrix_params`, and `TITAN.build_param_groups(model)`.
 
     Sparse gradients are rejected. The class follows the torch.optim.Optimizer
-    interface and supports closures, AMP GradScaler and LR schedulers.
+    interface and supports closures, AMP GradScaler, and LR schedulers.
     """
 
     def __init__(
@@ -55,8 +60,10 @@ class TITAN(Optimizer):
         eps=1e-8,
         ns_steps=5,
         matrix_mode=True,
+        conv_mode=False,
         matrix_scale=True,
         max_grad_norm=None,
+        exclude_matrix_params=None,
     ):
         if lr <= 0:
             raise ValueError("lr must be positive.")
@@ -71,15 +78,102 @@ class TITAN(Optimizer):
         if max_grad_norm is not None and max_grad_norm <= 0:
             raise ValueError("max_grad_norm must be positive.")
 
-        defaults = {"lr": lr, "weight_decay": weight_decay}
+        defaults = {
+            "lr": lr,
+            "weight_decay": weight_decay,
+            "matrix_mode": bool(matrix_mode),
+            "conv_mode": bool(conv_mode),
+            "matrix_scale": bool(matrix_scale),
+        }
         super().__init__(params, defaults)
 
         self.beta1, self.beta2 = betas
         self.eps = eps
         self.ns_steps = ns_steps
-        self.matrix_mode = matrix_mode
-        self.matrix_scale = matrix_scale
+        self.matrix_mode = bool(matrix_mode)
+        self.conv_mode = bool(conv_mode)
+        self.matrix_scale = bool(matrix_scale)
         self.max_grad_norm = max_grad_norm
+        self._excluded_param_ids = (
+            {id(p) for p in exclude_matrix_params}
+            if exclude_matrix_params is not None
+            else set()
+        )
+
+    @staticmethod
+    def build_param_groups(
+        model,
+        weight_decay=0.01,
+        conv_mode=False,
+        exclude_embeddings=True,
+        exclude_heads=True,
+        exclude_names=(),
+    ):
+        """
+        Split model parameters into matrix-orthogonalized and Adam-fallback groups.
+
+        Embeddings, 1D tensors (biases/norms), and detected output classifier/LM heads
+        are routed to `matrix_mode=False` (bias-corrected Adam branch), while remaining
+        2D hidden weights (and optionally >=2D conv kernels when `conv_mode=True`) use
+        Newton-Schulz orthogonalization.
+        """
+        excluded_ids = set()
+        head_names = {
+            "head", "lm_head", "mlp_head", "fc", "classifier", "out_proj", "output"
+        }
+        linear_names = [
+            mod_name for mod_name, mod in model.named_modules()
+            if isinstance(mod, torch.nn.Linear)
+        ]
+        last_linear_name = linear_names[-1] if linear_names else None
+
+        for mod_name, mod in model.named_modules():
+            is_embed = exclude_embeddings and isinstance(mod, torch.nn.Embedding)
+            leaf = mod_name.split(".")[-1].lower()
+            is_head = (
+                exclude_heads
+                and isinstance(mod, torch.nn.Linear)
+                and (leaf in head_names or mod_name == last_linear_name)
+            )
+            if is_embed or is_head:
+                for p in mod.parameters(recurse=False):
+                    excluded_ids.add(id(p))
+
+        matrix_params = []
+        adaptive_params = []
+        seen = set()
+
+        for name, p in model.named_parameters():
+            if not p.requires_grad or id(p) in seen:
+                continue
+            seen.add(id(p))
+            name_match = any(pat in name for pat in exclude_names)
+            is_matrix_shape = p.ndim == 2 or (conv_mode and p.ndim > 2)
+            if is_matrix_shape and id(p) not in excluded_ids and not name_match:
+                matrix_params.append(p)
+            else:
+                adaptive_params.append(p)
+
+        groups = []
+        if matrix_params:
+            groups.append(
+                {
+                    "params": matrix_params,
+                    "weight_decay": weight_decay,
+                    "matrix_mode": True,
+                    "conv_mode": bool(conv_mode),
+                }
+            )
+        if adaptive_params:
+            groups.append(
+                {
+                    "params": adaptive_params,
+                    "weight_decay": weight_decay,
+                    "matrix_mode": False,
+                    "conv_mode": False,
+                }
+            )
+        return groups
 
     @torch.no_grad()
     def step(self, closure=None):
@@ -100,6 +194,9 @@ class TITAN(Optimizer):
         for group in self.param_groups:
             lr = group["lr"]
             wd = group["weight_decay"]
+            group_matrix_mode = group.get("matrix_mode", self.matrix_mode)
+            group_conv_mode = group.get("conv_mode", self.conv_mode)
+            group_matrix_scale = group.get("matrix_scale", self.matrix_scale)
 
             for p in group["params"]:
                 if p.grad is None:
@@ -135,14 +232,22 @@ class TITAN(Optimizer):
                     g32, g32, value=1.0 - self.beta2
                 )
 
-                if self.matrix_mode and p.ndim == 2:
+                use_matrix = (
+                    group_matrix_mode
+                    and id(p) not in self._excluded_param_ids
+                    and (p.ndim == 2 or (group_conv_mode and p.ndim > 2))
+                )
+                if use_matrix:
+                    mat = m.reshape(m.shape[0], -1) if m.ndim > 2 else m
                     update = newton_schulz_orthogonalize(
-                        m, steps=self.ns_steps, eps=self.eps
+                        mat, steps=self.ns_steps, eps=self.eps
                     ).float()
-                    if self.matrix_scale:
-                        rows, cols = m.shape
+                    if group_matrix_scale:
+                        rows, cols = mat.shape
                         scale = math.sqrt(max(1.0, rows / max(1, cols)))
                         update.mul_(scale)
+                    if m.ndim > 2:
+                        update = update.reshape_as(p)
                 else:
                     m_hat = m / (1.0 - self.beta1 ** t)
                     v_hat = v / (1.0 - self.beta2 ** t)
