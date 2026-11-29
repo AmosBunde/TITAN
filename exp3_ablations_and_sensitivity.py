@@ -35,8 +35,8 @@ import torchvision
 import torchvision.transforms as T
 from torch import nn
 from torch.optim.optimizer import Optimizer
-from torch.utils.data import DataLoader, Subset
 
+from fast_vision import make_vision_loader
 from titan_optimizer import TITAN, newton_schulz_orthogonalize
 
 matplotlib.use("Agg")
@@ -869,20 +869,31 @@ def main():
     )
     n_fm = len(tr_fm)
     sub_n_fm = 800 if args.quick else n_fm
-    tr_l_fm = DataLoader(
-        Subset(tr_fm, np.arange(sub_n_fm)),
+    tr_l_fm = make_vision_loader(
+        tr_fm,
+        indices=list(range(sub_n_fm)),
         batch_size=batch_size,
+        mean=mean_fm,
+        std=std_fm,
         shuffle=True,
-        num_workers=0,
+        pad=2,
+        hflip=True,
+        device=device,
     )
-    te_l_fm = DataLoader(
-        Subset(te_fm, np.arange(min(400, len(te_fm)))) if args.quick else te_fm,
+    te_l_fm = make_vision_loader(
+        te_fm,
+        indices=list(range(min(400, len(te_fm)))) if args.quick else None,
         batch_size=batch_size,
+        mean=mean_fm,
+        std=std_fm,
         shuffle=False,
-        num_workers=0,
+        device=device,
     )
 
     for v_name, opt_fn in variants:
+        if args.resume and v_name in results.get("table4_fmnist", {}):
+            print(f"[Exp 3 | Resume] Skipping Table IV FMNIST {v_name}", flush=True)
+            continue
         accs, times = [], []
         for r in range(runs):
             torch.manual_seed(42 + r * 100)
@@ -929,20 +940,31 @@ def main():
     )
     n_c10 = len(tr_c10)
     sub_n_c10 = 128 if args.quick else n_c10
-    tr_l_c10 = DataLoader(
-        Subset(tr_c10, np.arange(sub_n_c10)),
+    tr_l_c10 = make_vision_loader(
+        tr_c10,
+        indices=list(range(sub_n_c10)),
         batch_size=batch_size,
+        mean=mean_c,
+        std=std_c,
         shuffle=True,
-        num_workers=0,
+        pad=4,
+        hflip=True,
+        device=device,
     )
-    te_l_c10 = DataLoader(
-        Subset(te_c10, np.arange(min(64, len(te_c10)))) if args.quick else te_c10,
+    te_l_c10 = make_vision_loader(
+        te_c10,
+        indices=list(range(min(64, len(te_c10)))) if args.quick else None,
         batch_size=batch_size,
+        mean=mean_c,
+        std=std_c,
         shuffle=False,
-        num_workers=0,
+        device=device,
     )
 
     for v_name, opt_fn in variants:
+        if args.resume and v_name in results.get("table4_cifar10", {}):
+            print(f"[Exp 3 | Resume] Skipping Table IV CIFAR-10 {v_name}", flush=True)
+            continue
         torch.manual_seed(42)
         model = ResNet18CIFAR(10).to(device)
         v_lr = m_cfg.get("lr", 1e-3) if "Muon" in v_name else t_lr
@@ -967,6 +989,9 @@ def main():
     # 3. K-sweep (Fig 3a)
     k_list = [1, 3] if args.quick else [1, 2, 3, 4, 5, 7]
     for k in k_list:
+        if args.resume and str(k) in results.get("k_sweep", {}):
+            print(f"[Exp 3 | Resume] Skipping K={k}", flush=True)
+            continue
         torch.manual_seed(42)
         model = ResNet18CIFAR(10).to(device)
         opt = TITAN(
@@ -998,6 +1023,9 @@ def main():
     results["lr_values"] = lrs
     sweep_opts = ["titan", "adamw"] if args.quick else ["titan", "muon", "adamw"]
     for opt_key in sweep_opts:
+        if args.resume and len(results.get("lr_sweep", {}).get(opt_key, [])) == len(lrs):
+            print(f"[Exp 3 | Resume] Skipping LR sweep {opt_key}", flush=True)
+            continue
         results["lr_sweep"][opt_key] = []
         for lr_val in lrs:
             torch.manual_seed(42)

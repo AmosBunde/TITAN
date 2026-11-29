@@ -24,11 +24,16 @@ def newton_schulz_orthogonalize(matrix, steps=5, eps=1e-7):
     valid = torch.isfinite(norm) & (norm > eps)
     x = torch.where(valid, x / norm.clamp_min(eps), torch.zeros_like(x))
 
+    # After unit Frobenius normalization, run NS matmuls in Tensor-Core precision on CUDA.
+    if x.is_cuda:
+        ns_dtype = torch.bfloat16 if torch.cuda.is_bf16_supported() else torch.float16
+        x = x.to(dtype=ns_dtype)
+
     a, b, c = 3.4445, -4.7750, 2.0315
     for _ in range(int(steps)):
         gram = x @ x.T
-        gram_x = gram @ x
-        x = a * x + b * gram_x + c * (gram @ gram_x)
+        poly = b * gram + c * (gram @ gram)
+        x = a * x + poly @ x
 
     if transposed:
         x = x.T

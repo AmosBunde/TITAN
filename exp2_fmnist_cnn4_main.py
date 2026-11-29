@@ -30,8 +30,8 @@ import torchvision
 import torchvision.transforms as T
 from torch import nn
 from torch.optim.optimizer import Optimizer
-from torch.utils.data import DataLoader, Subset
 
+from fast_vision import make_vision_loader
 from titan_optimizer import TITAN, newton_schulz_orthogonalize
 
 try:
@@ -150,7 +150,12 @@ def safe_fmnist(data_dir: str, tr_tf, te_tf, seed: int = 42):
 
 
 def get_fmnist_loaders(
-    data_dir="./data", batch_size=128, seed=42, num_workers=0, quick=False
+    data_dir="./data",
+    batch_size=128,
+    seed=42,
+    num_workers=0,
+    quick=False,
+    device=None,
 ):
     mean, std = (0.2860,), (0.3530,)
     tr_tf = T.Compose(
@@ -167,23 +172,46 @@ def get_fmnist_loaders(
     idx = np.random.RandomState(seed).permutation(n_tot)
 
     if quick:
-        tr_sub = Subset(full_tr, idx[:800])
-        val_sub = Subset(val_base, idx[800:1000])
-        te_sub = Subset(te_set, np.arange(min(400, len(te_set))))
+        tr_idx = idx[:800].tolist()
+        val_idx = idx[800:1000].tolist()
+        te_idx = list(range(min(400, len(te_set))))
     else:
         split = min(6000, int(0.1 * n_tot))
-        tr_sub = Subset(full_tr, idx[split:])
-        val_sub = Subset(val_base, idx[:split])
-        te_sub = te_set
+        tr_idx = idx[split:].tolist()
+        val_idx = idx[:split].tolist()
+        te_idx = None
 
-    tr_l = DataLoader(
-        tr_sub, batch_size=batch_size, shuffle=True, num_workers=num_workers
+    tr_l = make_vision_loader(
+        full_tr,
+        indices=tr_idx,
+        batch_size=batch_size,
+        mean=mean,
+        std=std,
+        shuffle=True,
+        pad=2,
+        hflip=True,
+        device=device,
+        num_workers=num_workers,
     )
-    va_l = DataLoader(
-        val_sub, batch_size=batch_size, shuffle=False, num_workers=num_workers
+    va_l = make_vision_loader(
+        val_base,
+        indices=val_idx,
+        batch_size=batch_size,
+        mean=mean,
+        std=std,
+        shuffle=False,
+        device=device,
+        num_workers=num_workers,
     )
-    te_l = DataLoader(
-        te_sub, batch_size=batch_size, shuffle=False, num_workers=num_workers
+    te_l = make_vision_loader(
+        te_set,
+        indices=te_idx,
+        batch_size=batch_size,
+        mean=mean,
+        std=std,
+        shuffle=False,
+        device=device,
+        num_workers=num_workers,
     )
     return tr_l, va_l, te_l
 
@@ -590,6 +618,9 @@ def main():
     results.setdefault("loss_curves", {})
 
     for opt_name in optimizers:
+        if args.resume and opt_name in results.get("table2", {}):
+            print(f"[Exp 2 | Resume] Skipping completed {opt_name}", flush=True)
+            continue
         accs, times, mems = [], [], []
         for r in range(runs):
             seed = 42 + r * 100
@@ -603,7 +634,12 @@ def main():
                     torch.cuda.reset_peak_memory_stats(g_i)
 
             tr_l, va_l, te_l = get_fmnist_loaders(
-                args.data_dir, batch_size, seed, num_workers=0, quick=args.quick
+                args.data_dir,
+                batch_size,
+                seed,
+                num_workers=0,
+                quick=args.quick,
+                device=device,
             )
             model = CNN4(10).to(device)
             if num_gpus > 1:

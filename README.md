@@ -227,6 +227,7 @@ Because $r \le c$, this is strictly smaller than the forward–backward pass of 
 ```text
 TITAN_OptimizerBench_Local_Kaggle/
 ├── titan_optimizer.py                     # Canonical TITAN optimizer & Newton-Schulz (single source of truth)
+├── fast_vision.py                         # Shared GPU/RAM tensor-cached vision DataLoader helper
 ├── TITAN_optuna.py                        # Equal-budget Optuna HPO sweep across TITAN & baselines
 ├── benchmark.py                           # Master benchmark runner & orchestrator
 ├── generate_ieee_tpami_figures.py         # Strict JSON-backed IEEE TPAMI 600-DPI figure generator

@@ -30,8 +30,9 @@ import torchvision
 import torchvision.transforms as T
 from torch import nn
 from torch.optim.optimizer import Optimizer
-from torch.utils.data import DataLoader, Subset, TensorDataset
+from torch.utils.data import DataLoader, TensorDataset
 
+from fast_vision import make_vision_loader
 from titan_optimizer import TITAN, newton_schulz_orthogonalize
 
 matplotlib.use("Agg")
@@ -795,20 +796,31 @@ def main():
         T.Compose([T.ToTensor(), T.Normalize(mean_fm, std_fm)]),
     )
     sub_fm = 800 if args.quick else len(tr_fm)
-    tr_l_fm = DataLoader(
-        Subset(tr_fm, np.arange(sub_fm)),
+    tr_l_fm = make_vision_loader(
+        tr_fm,
+        indices=list(range(sub_fm)),
         batch_size=batch_size,
+        mean=mean_fm,
+        std=std_fm,
         shuffle=True,
-        num_workers=0,
+        pad=2,
+        hflip=True,
+        device=device,
     )
-    te_l_fm = DataLoader(
-        Subset(te_fm, np.arange(min(400, len(te_fm)))) if args.quick else te_fm,
+    te_l_fm = make_vision_loader(
+        te_fm,
+        indices=list(range(min(400, len(te_fm)))) if args.quick else None,
         batch_size=batch_size,
+        mean=mean_fm,
+        std=std_fm,
         shuffle=False,
-        num_workers=0,
+        device=device,
     )
 
     for opt_name in opts:
+        if args.resume and opt_name in results.get("wrn28_10_fmnist", {}):
+            print(f"[Exp 5 | Resume] Skipping WRN {opt_name}", flush=True)
+            continue
         torch.manual_seed(42)
         w_factor = 2 if args.quick else 10
         model = WRN28_10(10, 1, widen_factor=w_factor).to(device)
@@ -886,20 +898,31 @@ def main():
         quick=args.quick,
     )
     sub_c10 = 800 if args.quick else len(tr_c10)
-    tr_l_c10 = DataLoader(
-        Subset(tr_c10, np.arange(sub_c10)),
+    tr_l_c10 = make_vision_loader(
+        tr_c10,
+        indices=list(range(sub_c10)),
         batch_size=batch_size,
+        mean=mean_c,
+        std=std_c,
         shuffle=True,
-        num_workers=0,
+        pad=4,
+        hflip=True,
+        device=device,
     )
-    te_l_c10 = DataLoader(
-        Subset(te_c10, np.arange(min(400, len(te_c10)))) if args.quick else te_c10,
+    te_l_c10 = make_vision_loader(
+        te_c10,
+        indices=list(range(min(400, len(te_c10)))) if args.quick else None,
         batch_size=batch_size,
+        mean=mean_c,
+        std=std_c,
         shuffle=False,
-        num_workers=0,
+        device=device,
     )
 
     for opt_name in opts:
+        if args.resume and opt_name in results.get("vit_cifar10", {}):
+            print(f"[Exp 5 | Resume] Skipping ViT {opt_name}", flush=True)
+            continue
         torch.manual_seed(42)
         v_depth = 2 if args.quick else 6
         model = ViTCIFAR(32, 4, 10, dim=256, depth=v_depth, heads=8).to(device)
@@ -970,6 +993,9 @@ def main():
     )
 
     for opt_name in opts:
+        if args.resume and opt_name in results.get("wikitext2_val_perplexity", {}):
+            print(f"[Exp 5 | Resume] Skipping WikiText-2 {opt_name}", flush=True)
+            continue
         torch.manual_seed(42)
         lm_depth = 2 if args.quick else 6
         model = TransformerLM(

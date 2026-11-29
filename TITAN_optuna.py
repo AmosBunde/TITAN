@@ -27,10 +27,11 @@ import numpy as np
 import torch
 import torch.nn as nn
 from torch.optim import Optimizer
-from torch.utils.data import DataLoader, Subset
+from torch.utils.data import DataLoader
 import torchvision
 import torchvision.transforms as T
 
+from fast_vision import make_vision_loader
 from titan_optimizer import TITAN, newton_schulz_orthogonalize
 
 try:
@@ -323,6 +324,8 @@ def create_search_loaders(
     val_split: float = 0.1,
     num_workers: int = 2,
     seed: int = 42,
+    dataset_name: str = "cifar10",
+    device: torch.device | None = None,
 ) -> Tuple[DataLoader, DataLoader]:
     """
     Create train and validation splits from the training set so the official
@@ -351,20 +354,32 @@ def create_search_loaders(
         if norm_transforms:
             val_base_ds.transform = T.Compose(norm_transforms)
 
-    pin_memory = torch.cuda.is_available()
-    train_loader = DataLoader(
-        Subset(train_ds, train_idx),
+    if dataset_name.lower() == "fmnist":
+        mean, std, pad = (0.2860,), (0.3530,), 3
+    else:
+        mean, std, pad = (0.4914, 0.4822, 0.4465), (0.2470, 0.2435, 0.2616), 4
+
+    train_loader = make_vision_loader(
+        train_ds,
+        indices=train_idx,
         batch_size=batch_size,
+        mean=mean,
+        std=std,
         shuffle=True,
+        pad=pad,
+        hflip=True,
+        device=device,
         num_workers=num_workers,
-        pin_memory=pin_memory,
     )
-    val_loader = DataLoader(
-        Subset(val_base_ds, val_idx),
+    val_loader = make_vision_loader(
+        val_base_ds,
+        indices=val_idx,
         batch_size=batch_size * 2,
+        mean=mean,
+        std=std,
         shuffle=False,
+        device=device,
         num_workers=num_workers,
-        pin_memory=pin_memory,
     )
     return train_loader, val_loader
 
@@ -536,6 +551,8 @@ def run_optuna_study_for_dataset(
             val_split=0.1,
             num_workers=num_workers,
             seed=seed,
+            dataset_name=dataset_name,
+            device=device,
         )
 
         model = build_model(dataset_name, arch=arch).to(device)
@@ -623,20 +640,29 @@ def run_optuna_study_for_dataset(
         f"\n[{dataset_name.upper()} | {optimizer_name.upper()}] Training final model for {final_epochs} epochs..."
     )
     set_seed(seed)
-    pin_memory = torch.cuda.is_available()
-    full_train_loader = DataLoader(
+    if dataset_name.lower() == "fmnist":
+        mean_f, std_f, pad_f = (0.2860,), (0.3530,), 3
+    else:
+        mean_f, std_f, pad_f = (0.4914, 0.4822, 0.4465), (0.2470, 0.2435, 0.2616), 4
+    full_train_loader = make_vision_loader(
         train_ds,
         batch_size=best_params["batch_size"],
+        mean=mean_f,
+        std=std_f,
         shuffle=True,
+        pad=pad_f,
+        hflip=True,
+        device=device,
         num_workers=num_workers,
-        pin_memory=pin_memory,
     )
-    test_loader = DataLoader(
+    test_loader = make_vision_loader(
         test_ds,
         batch_size=best_params["batch_size"] * 2,
+        mean=mean_f,
+        std=std_f,
         shuffle=False,
+        device=device,
         num_workers=num_workers,
-        pin_memory=pin_memory,
     )
 
     final_model = build_model(dataset_name, arch=arch).to(device)

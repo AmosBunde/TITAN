@@ -30,8 +30,8 @@ import torchvision
 import torchvision.transforms as T
 from torch import nn
 from torch.optim.optimizer import Optimizer
-from torch.utils.data import DataLoader, Subset
 
+from fast_vision import make_vision_loader
 from titan_optimizer import TITAN, newton_schulz_orthogonalize
 
 matplotlib.use("Agg")
@@ -646,20 +646,34 @@ def main():
     sub_n = 128 if args.quick else int(0.9 * n_tot)
     val_slice = idx[sub_n : min(sub_n + 64, n_tot)] if args.quick else idx[sub_n:]
 
-    tr_l = DataLoader(
-        Subset(full_tr, idx[:sub_n]), batch_size=batch_size, shuffle=True, num_workers=0
-    )
-    va_l = DataLoader(
-        Subset(val_base, val_slice),
+    tr_l = make_vision_loader(
+        full_tr,
+        indices=idx[:sub_n].tolist(),
         batch_size=batch_size,
-        shuffle=False,
-        num_workers=0,
+        mean=mean,
+        std=std,
+        shuffle=True,
+        pad=4,
+        hflip=True,
+        device=device,
     )
-    te_l = DataLoader(
-        Subset(te_set, np.arange(min(64, len(te_set)))) if args.quick else te_set,
+    va_l = make_vision_loader(
+        val_base,
+        indices=val_slice.tolist(),
         batch_size=batch_size,
+        mean=mean,
+        std=std,
         shuffle=False,
-        num_workers=0,
+        device=device,
+    )
+    te_l = make_vision_loader(
+        te_set,
+        indices=list(range(min(64, len(te_set)))) if args.quick else None,
+        batch_size=batch_size,
+        mean=mean,
+        std=std,
+        shuffle=False,
+        device=device,
     )
 
     results = {}
@@ -671,6 +685,9 @@ def main():
             results = {}
 
     for opt_name in opts:
+        if args.resume and opt_name in results:
+            print(f"[Exp 4 | Resume] Skipping completed {opt_name}", flush=True)
+            continue
         torch.manual_seed(3)
         if device.type == "cuda":
             torch.cuda.manual_seed_all(3)

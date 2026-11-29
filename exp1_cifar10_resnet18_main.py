@@ -32,9 +32,10 @@ import torchvision
 import torchvision.transforms as T
 from torch import nn
 from torch.optim.optimizer import Optimizer
-from torch.utils.data import DataLoader, Subset
 
+from fast_vision import make_vision_loader
 from titan_optimizer import TITAN, newton_schulz_orthogonalize
+
 
 try:
     from scipy import stats
@@ -189,7 +190,12 @@ def safe_cifar10(data_dir: str, tr_tf, te_tf, seed: int = 42, quick: bool = Fals
 
 
 def get_cifar10_loaders(
-    data_dir="./data", batch_size=128, seed=42, num_workers=0, quick=False
+    data_dir="./data",
+    batch_size=128,
+    seed=42,
+    num_workers=0,
+    quick=False,
+    device=None,
 ):
     mean, std = (0.4914, 0.4822, 0.4465), (0.2023, 0.1994, 0.2010)
     tr_tf = T.Compose(
@@ -206,23 +212,46 @@ def get_cifar10_loaders(
     idx = np.random.RandomState(seed).permutation(n_total)
 
     if quick:
-        tr_sub = Subset(full_tr, idx[:800])
-        val_sub = Subset(val_base, idx[800:1000])
-        te_sub = Subset(te_set, np.arange(min(400, len(te_set))))
+        tr_idx = idx[:800].tolist()
+        val_idx = idx[800:1000].tolist()
+        te_idx = list(range(min(400, len(te_set))))
     else:
         split = min(5000, int(0.1 * n_total))
-        tr_sub = Subset(full_tr, idx[split:])
-        val_sub = Subset(val_base, idx[:split])
-        te_sub = te_set
+        tr_idx = idx[split:].tolist()
+        val_idx = idx[:split].tolist()
+        te_idx = None
 
-    tr_loader = DataLoader(
-        tr_sub, batch_size=batch_size, shuffle=True, num_workers=num_workers
+    tr_loader = make_vision_loader(
+        full_tr,
+        indices=tr_idx,
+        batch_size=batch_size,
+        mean=mean,
+        std=std,
+        shuffle=True,
+        pad=4,
+        hflip=True,
+        device=device,
+        num_workers=num_workers,
     )
-    val_loader = DataLoader(
-        val_sub, batch_size=batch_size, shuffle=False, num_workers=num_workers
+    val_loader = make_vision_loader(
+        val_base,
+        indices=val_idx,
+        batch_size=batch_size,
+        mean=mean,
+        std=std,
+        shuffle=False,
+        device=device,
+        num_workers=num_workers,
     )
-    te_loader = DataLoader(
-        te_sub, batch_size=batch_size, shuffle=False, num_workers=num_workers
+    te_loader = make_vision_loader(
+        te_set,
+        indices=te_idx,
+        batch_size=batch_size,
+        mean=mean,
+        std=std,
+        shuffle=False,
+        device=device,
+        num_workers=num_workers,
     )
     return tr_loader, val_loader, te_loader
 
@@ -777,6 +806,12 @@ def main():
             results["table1"][seed_str] = {}
 
         for opt_name in optimizers:
+            if args.resume and opt_name in results["table1"].get(seed_str, {}):
+                print(
+                    f"[Exp 1 | Resume] Skipping completed Seed {seed} / {opt_name}",
+                    flush=True,
+                )
+                continue
             if seed == 42:
                 if opt_name == "titan":
                     results["cond_logs"]["titan"] = []
@@ -796,7 +831,12 @@ def main():
                         torch.cuda.reset_peak_memory_stats(g_i)
 
                 tr_l, val_l, te_l = get_cifar10_loaders(
-                    args.data_dir, batch_size, run_seed, num_workers=0, quick=args.quick
+                    args.data_dir,
+                    batch_size,
+                    run_seed,
+                    num_workers=0,
+                    quick=args.quick,
+                    device=device,
                 )
                 model = ResNet18CIFAR(10).to(device)
                 if num_gpus > 1:
