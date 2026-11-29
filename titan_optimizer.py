@@ -4,6 +4,31 @@ import torch
 from torch.optim import Optimizer
 
 
+def _prefer_cuda_bf16(device: torch.device) -> bool:
+    """Return True only when CUDA hardware natively supports BF16 (e.g. Ampere+ Tensor Cores)."""
+    try:
+        return bool(torch.cuda.is_bf16_supported(including_emulation=False))
+    except TypeError:
+        major, _ = torch.cuda.get_device_capability(device)
+        return major >= 8
+
+
+def all_grads_finite(dense_grads: list[torch.Tensor]) -> bool:
+    """Check whether all dense gradients are finite with at most one device sync."""
+    if not dense_grads:
+        return True
+    if hasattr(torch, "_foreach_norm") and len({g.device for g in dense_grads}) == 1:
+        try:
+            norms = torch._foreach_norm(dense_grads)
+            return bool(torch.stack([torch.isfinite(n) for n in norms]).all().item())
+        except (RuntimeError, TypeError):
+            pass
+    return all(bool(torch.isfinite(g).all()) for g in dense_grads)
+
+
+_all_grads_finite = all_grads_finite
+
+
 def newton_schulz_orthogonalize(matrix, steps=5, eps=1e-7):
     """Numerically safer Newton-Schulz orthogonalization of a 2D matrix without host sync."""
     if matrix.ndim != 2:
@@ -24,16 +49,16 @@ def newton_schulz_orthogonalize(matrix, steps=5, eps=1e-7):
     valid = torch.isfinite(norm) & (norm > eps)
     x = torch.where(valid, x / norm.clamp_min(eps), torch.zeros_like(x))
 
-    # After unit Frobenius normalization, run NS matmuls in Tensor-Core precision on CUDA.
+    # After unit Frobenius normalization, run NS matmuls in native Tensor-Core precision on CUDA.
     if x.is_cuda:
-        ns_dtype = torch.bfloat16 if torch.cuda.is_bf16_supported() else torch.float16
+        ns_dtype = torch.bfloat16 if _prefer_cuda_bf16(x.device) else torch.float16
         x = x.to(dtype=ns_dtype)
 
     a, b, c = 3.4445, -4.7750, 2.0315
     for _ in range(int(steps)):
         gram = x @ x.T
-        poly = b * gram + c * (gram @ gram)
-        x = a * x + poly @ x
+        poly = torch.addmm(gram, gram, gram, beta=b, alpha=c)
+        x = torch.addmm(x, poly, x, beta=a, alpha=1.0)
 
     if transposed:
         x = x.T
@@ -187,14 +212,32 @@ class TITAN(Optimizer):
             with torch.enable_grad():
                 loss = closure()
 
+        dense_params: list[torch.Tensor] = []
+        dense_grads: list[torch.Tensor] = []
+        for group in self.param_groups:
+            for p in group["params"]:
+                if p.grad is None:
+                    continue
+                if p.grad.is_sparse:
+                    raise RuntimeError(
+                        "TITAN requires dense gradients. "
+                        "Use sparse=False for embedding layers."
+                    )
+                dense_params.append(p)
+                dense_grads.append(p.grad)
+
+        if not dense_params:
+            return loss
+
+        all_finite = all_grads_finite(dense_grads)
         if self.max_grad_norm is not None:
-            params = [
-                p for group in self.param_groups
-                for p in group["params"]
-                if p.grad is not None and not p.grad.is_sparse
-            ]
-            if params:
-                torch.nn.utils.clip_grad_norm_(params, self.max_grad_norm)
+            clip_targets = (
+                dense_params
+                if all_finite
+                else [p for p in dense_params if torch.isfinite(p.grad).all()]
+            )
+            if clip_targets:
+                torch.nn.utils.clip_grad_norm_(clip_targets, self.max_grad_norm)
 
         for group in self.param_groups:
             lr = group["lr"]
@@ -204,15 +247,10 @@ class TITAN(Optimizer):
             group_matrix_scale = group.get("matrix_scale", self.matrix_scale)
 
             for p in group["params"]:
-                if p.grad is None:
-                    continue
                 g = p.grad
-                if g.is_sparse:
-                    raise RuntimeError(
-                        "TITAN requires dense gradients. "
-                        "Use sparse=False for embedding layers."
-                    )
-                if not torch.isfinite(g).all():
+                if g is None:
+                    continue
+                if not all_finite and not torch.isfinite(g).all():
                     continue
 
                 state = self.state[p]

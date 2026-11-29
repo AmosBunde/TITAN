@@ -36,8 +36,9 @@ import torchvision.transforms as T
 from torch import nn
 from torch.optim.optimizer import Optimizer
 
+from baselines import MuonBaseline
 from fast_vision import make_vision_loader
-from titan_optimizer import TITAN, newton_schulz_orthogonalize
+from titan_optimizer import TITAN, all_grads_finite, newton_schulz_orthogonalize
 
 matplotlib.use("Agg")
 
@@ -197,10 +198,16 @@ class TITANAdaptive(Optimizer):
         if closure is not None:
             with torch.enable_grad():
                 loss = closure()
+        dense_grads = [
+            p.grad for group in self.param_groups for p in group["params"] if p.grad is not None
+        ]
+        if not dense_grads:
+            return loss
+        all_finite = all_grads_finite(dense_grads)
         for group in self.param_groups:
             lr, wd = group["lr"], group["weight_decay"]
             for p in group["params"]:
-                if p.grad is None or not torch.isfinite(p.grad).all():
+                if p.grad is None or (not all_finite and not torch.isfinite(p.grad).all()):
                     continue
                 g = p.grad.float()
                 st = self.state[p]
@@ -230,43 +237,6 @@ class TITANAdaptive(Optimizer):
                 if wd:
                     p.mul_(1.0 - lr * wd)
                 p.add_(update.to(dtype=p.dtype), alpha=-lr)
-        return loss
-
-
-class MuonBaseline(Optimizer):
-    def __init__(self, params, lr=1e-3, weight_decay=1e-4, beta=0.95, ns_steps=5):
-        super().__init__(params, {"lr": lr, "weight_decay": weight_decay})
-        self.beta = beta
-        self.ns_steps = ns_steps
-
-    @torch.no_grad()
-    def step(self, closure=None):
-        loss = None
-        if closure is not None:
-            with torch.enable_grad():
-                loss = closure()
-        for group in self.param_groups:
-            lr, wd = group["lr"], group["weight_decay"]
-            for p in group["params"]:
-                if p.grad is None or not torch.isfinite(p.grad).all():
-                    continue
-                g = p.grad
-                st = self.state[p]
-                if not st:
-                    st["step"] = 0
-                    st["mom"] = torch.zeros_like(p)
-                st["step"] += 1
-                st["mom"].mul_(self.beta).add_(g, alpha=1 - self.beta)
-                if p.ndim >= 2:
-                    mat = st["mom"].reshape(st["mom"].shape[0], -1)
-                    orth = newton_schulz_orthogonalize(mat, steps=self.ns_steps)
-                    scale = max(1.0, mat.shape[0] / max(1, mat.shape[1])) ** 0.5
-                    update = (orth * scale).reshape_as(p)
-                else:
-                    update = st["mom"]
-                if wd:
-                    p.mul_(1 - lr * wd)
-                p.add_(update, alpha=-lr)
         return loss
 
 
@@ -649,7 +619,7 @@ def train_and_eval(
     for ep in range(epochs):
         model.train()
         t0 = time.perf_counter()
-        loss_val = 0.0
+        loss_tensor = None
         step_taken = False
         for x, y in tr_l:
             x, y = x.to(device, non_blocking=True), y.to(device, non_blocking=True)
@@ -667,10 +637,11 @@ def train_and_eval(
                 step_taken = True
                 if sched is not None and step_per_batch:
                     sched.step()
-            loss_val = loss.item()
+            loss_tensor = loss.detach()
         if device.type == "cuda":
             torch.cuda.synchronize()
         ep_secs.append(time.perf_counter() - t0)
+        loss_val = float(loss_tensor.item()) if loss_tensor is not None else 0.0
         if sched is not None and not step_per_batch:
             if step_taken or getattr(opt, "_opt_called", False):
                 sched.step()

@@ -227,6 +227,7 @@ Because $r \le c$, this is strictly smaller than the forward–backward pass of 
 ```text
 TITAN_OptimizerBench_Local_Kaggle/
 ├── titan_optimizer.py                     # Canonical TITAN optimizer & Newton-Schulz (single source of truth)
+├── baselines.py                           # Shared baseline optimizer (MuonBaseline) reusing TITAN NS helpers
 ├── fast_vision.py                         # Shared GPU/RAM tensor-cached vision DataLoader helper
 ├── TITAN_optuna.py                        # Equal-budget Optuna HPO sweep across TITAN & baselines
 ├── benchmark.py                           # Master benchmark runner & orchestrator
@@ -322,7 +323,15 @@ python generate_ieee_tpami_figures.py
 ```
 
 ### D. Equal-Budget Hyperparameter Optimization (`TITAN_optuna.py`)
-Run Optuna TPE optimization with identical trial budget and scheduler family (`warmup_cosine`, `cosine`, `onecycle`, `none`) across `titan`, `muon`, `adamw`, `adam`, and `sgd`, then pass the exported `hparams_*.json` to `exp1`–`exp5` via `--hparams-json`:
+Run Optuna TPE optimization with identical trial budget, pruning (`MedianPruner`), batch-size choices (`{64, 128, 256}`), label smoothing (`[0.0, 0.1]`), and scheduler family (`warmup_cosine`, `cosine`, `onecycle`, `none`) across `titan`, `muon`, `adamw`, `adam`, and `sgd`, then pass the exported `hparams_*.json` to `exp1`–`exp5` via `--hparams-json`:
+
+| Optimizer | Learning Rate (`lr`, log) | Weight Decay (log) | Momentum / $\beta$ | Optimizer-Specific Parameters |
+| :--- | :---: | :---: | :---: | :--- |
+| **`titan`** | $[2\times 10^{-4},\; 3\times 10^{-2}]$ | $[10^{-6},\; 10^{-2}]$ | $\beta_1 \in [0.80,\; 0.98]$ ($\beta_2 = 0.999$) | `ns_steps` $\in \{2,3,4,5\}$, `eps` $\in \{10^{-8}, 10^{-7}, 10^{-6}\}$ |
+| **`muon`** | $[2\times 10^{-4},\; 3\times 10^{-2}]$ | $[10^{-6},\; 10^{-2}]$ | $\beta \in [0.80,\; 0.98]$ | `ns_steps` $\in \{2,3,4,5\}$ |
+| **`adamw` / `adam`** | $[10^{-4},\; 10^{-2}]$ | $[10^{-6},\; 10^{-2}]$ | $\beta_1 \in [0.85,\; 0.95]$ ($\beta_2 = 0.999$) | — |
+| **`sgd`** | $[5\times 10^{-3},\; 3\times 10^{-1}]$ | $[10^{-6},\; 10^{-2}]$ | `momentum` $\in [0.80,\; 0.95]$ | — |
+
 ```bash
 python TITAN_optuna.py --optimizers titan muon adamw adam sgd --trials 25 --search-epochs 10 --final-epochs 25
 python exp1_cifar10_resnet18_main.py --hparams-json titan_optuna_results/hparams_cifar10.json

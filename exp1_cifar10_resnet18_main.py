@@ -33,6 +33,7 @@ import torchvision.transforms as T
 from torch import nn
 from torch.optim.optimizer import Optimizer
 
+from baselines import MuonBaseline
 from fast_vision import make_vision_loader
 from titan_optimizer import TITAN, newton_schulz_orthogonalize
 
@@ -257,43 +258,6 @@ def get_cifar10_loaders(
 
 
 # ====================== OPTIMIZERS & SCHEDULER ================================
-class MuonBaseline(Optimizer):
-    def __init__(self, params, lr=1e-3, weight_decay=1e-4, beta=0.95, ns_steps=5):
-        super().__init__(params, {"lr": lr, "weight_decay": weight_decay})
-        self.beta = beta
-        self.ns_steps = ns_steps
-
-    @torch.no_grad()
-    def step(self, closure=None):
-        loss = None
-        if closure is not None:
-            with torch.enable_grad():
-                loss = closure()
-        for group in self.param_groups:
-            lr, wd = group["lr"], group["weight_decay"]
-            for p in group["params"]:
-                if p.grad is None or not torch.isfinite(p.grad).all():
-                    continue
-                g = p.grad
-                st = self.state[p]
-                if not st:
-                    st["step"] = 0
-                    st["mom"] = torch.zeros_like(p)
-                st["step"] += 1
-                st["mom"].mul_(self.beta).add_(g, alpha=1 - self.beta)
-                if p.ndim >= 2:
-                    mat = st["mom"].reshape(st["mom"].shape[0], -1)
-                    orth = newton_schulz_orthogonalize(mat, steps=self.ns_steps)
-                    scale = max(1.0, mat.shape[0] / max(1, mat.shape[1])) ** 0.5
-                    update = (orth * scale).reshape_as(p)
-                else:
-                    update = st["mom"]
-                if wd:
-                    p.mul_(1 - lr * wd)
-                p.add_(update, alpha=-lr)
-        return loss
-
-
 @torch.no_grad()
 def measure_epoch_condition_numbers(opt: Optimizer, model: nn.Module, opt_name: str):
     """Compute preconditioned condition numbers post-epoch outside wall-clock timers."""
@@ -418,12 +382,14 @@ def make_optimizer(
             params,
             lr=cfg.get("lr", 1e-3) if lr is None else lr,
             weight_decay=cfg.get("weight_decay", 1e-4) if wd is None else wd,
+            betas=(cfg.get("beta1", 0.9), cfg.get("beta2", 0.999)),
         )
     if k == "adamw":
         return torch.optim.AdamW(
             params,
             lr=cfg.get("lr", 1e-3) if lr is None else lr,
             weight_decay=cfg.get("weight_decay", 1e-4) if wd is None else wd,
+            betas=(cfg.get("beta1", 0.9), cfg.get("beta2", 0.999)),
         )
     raise ValueError(f"Unknown optimizer: {name}")
 

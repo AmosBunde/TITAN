@@ -31,8 +31,9 @@ from torch.utils.data import DataLoader
 import torchvision
 import torchvision.transforms as T
 
+from baselines import MuonBaseline
 from fast_vision import make_vision_loader
-from titan_optimizer import TITAN, newton_schulz_orthogonalize
+from titan_optimizer import TITAN
 
 try:
     import optuna
@@ -45,43 +46,6 @@ except ImportError:
 
 
 # ====================== BASELINE & HPO HELPERS ===============================
-class MuonBaseline(Optimizer):
-    def __init__(self, params, lr=1e-3, weight_decay=1e-4, beta=0.95, ns_steps=5):
-        super().__init__(params, {"lr": lr, "weight_decay": weight_decay})
-        self.beta = beta
-        self.ns_steps = ns_steps
-
-    @torch.no_grad()
-    def step(self, closure=None):
-        loss = None
-        if closure is not None:
-            with torch.enable_grad():
-                loss = closure()
-        for group in self.param_groups:
-            lr, wd = group["lr"], group["weight_decay"]
-            for p in group["params"]:
-                if p.grad is None or not torch.isfinite(p.grad).all():
-                    continue
-                g = p.grad
-                st = self.state[p]
-                if not st:
-                    st["step"] = 0
-                    st["mom"] = torch.zeros_like(p)
-                st["step"] += 1
-                st["mom"].mul_(self.beta).add_(g, alpha=1 - self.beta)
-                if p.ndim >= 2:
-                    mat = st["mom"].reshape(st["mom"].shape[0], -1)
-                    orth = newton_schulz_orthogonalize(mat, steps=self.ns_steps)
-                    scale = max(1.0, mat.shape[0] / max(1, mat.shape[1])) ** 0.5
-                    update = (orth * scale).reshape_as(p)
-                else:
-                    update = st["mom"]
-                if wd:
-                    p.mul_(1 - lr * wd)
-                p.add_(update, alpha=-lr)
-        return loss
-
-
 def suggest_optimizer_params(trial: optuna.Trial, opt_name: str) -> Dict:
     """Equal-budget hyperparameter search spaces for TITAN and all baselines."""
     common = {
@@ -397,8 +361,8 @@ def train_one_epoch(
     use_amp: bool = True,
 ) -> Tuple[float, float]:
     model.train()
-    running_loss = 0.0
-    correct = 0
+    loss_acc = torch.zeros((), device=device)
+    correct_acc = torch.zeros((), dtype=torch.long, device=device)
     total = 0
 
     amp_enabled = use_amp and (device.type == "cuda")
@@ -413,9 +377,6 @@ def train_one_epoch(
             outputs = model(inputs)
             loss = criterion(outputs, targets)
 
-        if not torch.isfinite(loss):
-            return float("nan"), 0.0
-
         scaler.scale(loss).backward()
         scale_before = scaler.get_scale()
         scaler.step(optimizer)
@@ -427,13 +388,16 @@ def train_one_epoch(
             scheduler.step()
 
         batch_sz = targets.size(0)
-        running_loss += loss.item() * batch_sz
+        loss_acc += loss.detach() * batch_sz
         preds = outputs.argmax(dim=1)
-        correct += (preds == targets).sum().item()
+        correct_acc += (preds == targets).sum()
         total += batch_sz
 
-    avg_loss = running_loss / max(1, total)
-    accuracy = 100.0 * correct / max(1, total)
+    loss_val = float(loss_acc.item())
+    if not math.isfinite(loss_val):
+        return float("nan"), 0.0
+    avg_loss = loss_val / max(1, total)
+    accuracy = 100.0 * float(correct_acc.item()) / max(1, total)
     return avg_loss, accuracy
 
 
