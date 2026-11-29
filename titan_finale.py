@@ -318,196 +318,108 @@ except ImportError:
 
 
 # =============================================================================
-# 2. CORE ALGORITHM: EXACT VERBATIM TITAN & NEWTON-SCHULZ IMPLEMENTATION
+# 2. CORE ALGORITHM: IMPORTED FROM titan_optimizer (SINGLE SOURCE OF TRUTH)
 # =============================================================================
+if TORCH_AVAILABLE:
+    from titan_optimizer import TITAN, newton_schulz_orthogonalize
+else:
+    def newton_schulz_orthogonalize(matrix, steps=5, eps=1e-7):
+        """NumPy shim fallback when PyTorch is unavailable."""
+        if matrix.ndim != 2:
+            raise ValueError("Expected a 2D matrix.")
+        original_dtype = matrix.dtype
+        x = matrix.float()
+        transposed = x.shape[0] > x.shape[1]
+        if transposed:
+            x = x.T
+        norm = torch.linalg.vector_norm(x)
+        if not torch.isfinite(norm) or norm.item() <= eps:
+            return torch.zeros_like(matrix)
+        x = x / norm.clamp_min(eps)
+        a, b, c = 3.4445, -4.7750, 2.0315
+        for _ in range(int(steps)):
+            gram = x @ x.T
+            gram_x = gram @ x
+            x = a * x + b * gram_x + c * (gram @ gram_x)
+        if transposed:
+            x = x.T
+        return x.to(dtype=original_dtype)
 
-def newton_schulz_orthogonalize(matrix, steps=5, eps=1e-7):
-    """Numerically safer Newton-Schulz orthogonalization of a 2D matrix."""
-    if matrix.ndim != 2:
-        raise ValueError("Expected a 2D matrix.")
+    class TITAN(Optimizer):
+        """NumPy shim fallback matching titan_optimizer.TITAN when PyTorch is unavailable."""
 
-    original_dtype = matrix.dtype
-    x = matrix.float()
+        def __init__(
+            self,
+            params,
+            lr=1e-3,
+            weight_decay=0.01,
+            betas=(0.9, 0.999),
+            eps=1e-8,
+            ns_steps=5,
+            matrix_mode=True,
+            conv_mode=False,
+            matrix_scale=True,
+            max_grad_norm=None,
+        ):
+            defaults = {"lr": lr, "weight_decay": weight_decay}
+            super().__init__(params, defaults)
+            self.beta1, self.beta2 = betas
+            self.eps = eps
+            self.ns_steps = ns_steps
+            self.matrix_mode = matrix_mode
+            self.conv_mode = conv_mode
+            self.matrix_scale = matrix_scale
+            self.max_grad_norm = max_grad_norm
 
-    # Work with the smaller Gram matrix.
-    transposed = x.shape[0] > x.shape[1]
-    if transposed:
-        x = x.T
-
-    norm = torch.linalg.vector_norm(x)
-    if not torch.isfinite(norm) or norm.item() <= eps:
-        return torch.zeros_like(matrix)
-
-    x = x / norm.clamp_min(eps)
-
-    a, b, c = 3.4445, -4.7750, 2.0315
-
-    for _ in range(int(steps)):
-        gram = x @ x.T
-        gram_x = gram @ x
-        x = a * x + b * gram_x + c * (gram @ gram_x)
-
-    if transposed:
-        x = x.T
-
-    return x.to(dtype=original_dtype)
-
-
-class TITAN(Optimizer):
-    """
-    General-purpose hybrid optimizer.
-
-    2D parameters:
-        Exponential momentum + Newton-Schulz orthogonalization.
-
-    Other dense parameters:
-        Bias-corrected Adam update.
-
-    Features:
-        - FP32 optimizer state for numerical stability.
-        - Decoupled weight decay.
-        - Gradient clipping.
-        - Arbitrary dense parameter tensor shapes.
-        - Compatible with torch.amp.GradScaler and LR schedulers.
-
-    Sparse gradients are explicitly rejected.
-    """
-
-    def __init__(
-        self,
-        params,
-        lr=1e-3,
-        weight_decay=0.01,
-        betas=(0.9, 0.999),
-        eps=1e-8,
-        ns_steps=5,
-        matrix_mode=True,
-        matrix_scale=True,
-        max_grad_norm=None,
-    ):
-        if lr <= 0:
-            raise ValueError("lr must be positive.")
-        if weight_decay < 0:
-            raise ValueError("weight_decay must be non-negative.")
-        if eps <= 0:
-            raise ValueError("eps must be positive.")
-        if ns_steps < 0:
-            raise ValueError("ns_steps must be non-negative.")
-        if not (0 <= betas[0] < 1 and 0 <= betas[1] < 1):
-            raise ValueError("betas must be in [0, 1).")
-        if max_grad_norm is not None and max_grad_norm <= 0:
-            raise ValueError("max_grad_norm must be positive.")
-
-        defaults = {"lr": lr, "weight_decay": weight_decay}
-        super().__init__(params, defaults)
-
-        self.beta1, self.beta2 = betas
-        self.eps = eps
-        self.ns_steps = ns_steps
-        self.matrix_mode = matrix_mode
-        self.matrix_scale = matrix_scale
-        self.max_grad_norm = max_grad_norm
-
-    @torch.no_grad()
-    def step(self, closure=None):
-        loss = None
-
-        if closure is not None:
-            with torch.enable_grad():
+        def step(self, closure=None):
+            loss = None
+            if closure is not None:
                 loss = closure()
-
-        # Clip gradients globally when requested.
-        if self.max_grad_norm is not None:
-            params = [
-                p
-                for group in self.param_groups
-                for p in group["params"]
-                if p.grad is not None
-            ]
-
-            dense_params = [p for p in params if not p.grad.is_sparse]
-            if dense_params:
-                torch.nn.utils.clip_grad_norm_(
-                    dense_params, self.max_grad_norm
-                )
-
-        for group in self.param_groups:
-            lr = group["lr"]
-            wd = group["weight_decay"]
-
-            for p in group["params"]:
-                if p.grad is None:
-                    continue
-
-                g = p.grad
-
-                if g.is_sparse:
-                    raise RuntimeError(
-                        "TITAN requires dense gradients. "
-                        "Use sparse=False for embedding layers."
-                    )
-
-                if not torch.isfinite(g).all():
-                    continue
-
-                state = self.state[p]
-
-                if len(state) == 0:
-                    state["step"] = 0
-                    state["m"] = torch.zeros_like(
-                        p, dtype=torch.float32,
-                        memory_format=torch.preserve_format
-                    )
-                    state["v"] = torch.zeros_like(
-                        p, dtype=torch.float32,
-                        memory_format=torch.preserve_format
-                    )
-
-                state["step"] += 1
-                t = state["step"]
-
-                # Maintain optimizer statistics in FP32.
-                g32 = g.float()
-                m = state["m"]
-                v = state["v"]
-
-                m.mul_(self.beta1).add_(
-                    g32, alpha=1.0 - self.beta1
-                )
-                v.mul_(self.beta2).addcmul_(
-                    g32, g32, value=1.0 - self.beta2
-                )
-
-                if self.matrix_mode and p.ndim == 2:
-                    # Matrix parameters: Newton-Schulz update.
-                    update = newton_schulz_orthogonalize(
-                        m, steps=self.ns_steps, eps=self.eps
-                    ).float()
-
-                    if self.matrix_scale:
-                        rows, cols = m.shape
-                        scale = math.sqrt(
-                            max(1.0, rows / max(1, cols))
+            if self.max_grad_norm is not None:
+                params = [
+                    p for group in self.param_groups
+                    for p in group["params"]
+                    if p.grad is not None and not p.grad.is_sparse
+                ]
+                if params:
+                    torch.nn.utils.clip_grad_norm_(params, self.max_grad_norm)
+            for group in self.param_groups:
+                lr, wd = group["lr"], group["weight_decay"]
+                for p in group["params"]:
+                    if p.grad is None:
+                        continue
+                    g = p.grad
+                    if g.is_sparse:
+                        raise RuntimeError(
+                            "TITAN requires dense gradients. "
+                            "Use sparse=False for embedding layers."
                         )
-                        update.mul_(scale)
-
-                else:
-                    # Vectors, embeddings, convolution kernels,
-                    # normalization parameters and other tensors.
-                    m_hat = m / (1.0 - self.beta1 ** t)
-                    v_hat = v / (1.0 - self.beta2 ** t)
-
-                    update = m_hat / (
-                        v_hat.sqrt() + self.eps
-                    )
-
-                # Decoupled weight decay.
-                if wd != 0:
-                    p.mul_(1.0 - lr * wd)
-
-                p.add_(update.to(dtype=p.dtype), alpha=-lr)
-
-        return loss
+                    if not torch.isfinite(g).all():
+                        continue
+                    state = self.state[p]
+                    if len(state) == 0:
+                        state["step"] = 0
+                        state["m"] = torch.zeros_like(p, dtype=torch.float32)
+                        state["v"] = torch.zeros_like(p, dtype=torch.float32)
+                    state["step"] += 1
+                    t = state["step"]
+                    g32 = g.float()
+                    m, v = state["m"], state["v"]
+                    m.mul_(self.beta1).add_(g32, alpha=1.0 - self.beta1)
+                    v.mul_(self.beta2).addcmul_(g32, g32, value=1.0 - self.beta2)
+                    if self.matrix_mode and p.ndim == 2:
+                        update = newton_schulz_orthogonalize(m, steps=self.ns_steps, eps=self.eps).float()
+                        if self.matrix_scale:
+                            rows, cols = m.shape
+                            update.mul_(math.sqrt(max(1.0, rows / max(1, cols))))
+                    else:
+                        m_hat = m / (1.0 - self.beta1 ** t)
+                        v_hat = v / (1.0 - self.beta2 ** t)
+                        update = m_hat / (v_hat.sqrt() + self.eps)
+                    if wd != 0:
+                        p.mul_(1.0 - lr * wd)
+                    p.add_(update.to(dtype=p.dtype), alpha=-lr)
+            return loss
 
 
 # =============================================================================
@@ -629,47 +541,6 @@ class MuonBaseline(Optimizer):
                     update = newton_schulz_orthogonalize(m, steps=ns_steps, eps=eps).float()
                 else:
                     update = m
-                if wd != 0:
-                    p.mul_(1.0 - lr * wd)
-                p.add_(update.to(dtype=p.dtype), alpha=-lr)
-        return loss
-
-
-class DampedDiagonalQuasiNewtonBaseline(Optimizer):
-    """Damped secant quasi-Newton baseline for stochastic mini-batches."""
-
-    def __init__(self, params, lr=1e-3, damping=1e-2, beta=0.9, weight_decay=0.01):
-        defaults = {"lr": lr, "damping": damping, "beta": beta, "weight_decay": weight_decay}
-        super().__init__(params, defaults)
-
-    @torch.no_grad()
-    def step(self, closure=None):
-        loss = None
-        if closure is not None:
-            with torch.enable_grad():
-                loss = closure()
-        for group in self.param_groups:
-            lr = group["lr"]
-            damping = group["damping"]
-            beta = group["beta"]
-            wd = group["weight_decay"]
-            for p in group["params"]:
-                if p.grad is None:
-                    continue
-                g = p.grad.float()
-                if not torch.isfinite(g).all():
-                    continue
-                state = self.state[p]
-                if len(state) == 0:
-                    state["g_prev"] = g.to(dtype=torch.float32)
-                    state["h_inv"] = torch.zeros_like(p, dtype=torch.float32).add_(1.0)
-                    state["m"] = torch.zeros_like(p, dtype=torch.float32)
-                y = g - state["g_prev"]
-                y_sq = (y * y).clamp_min(damping)
-                state["h_inv"].mul_(beta).add_(1.0 / (y_sq.sqrt() + damping), alpha=1.0 - beta)
-                state["g_prev"] = g.to(dtype=torch.float32)
-                state["m"].mul_(beta).add_(g, alpha=1.0 - beta)
-                update = state["m"] * state["h_inv"]
                 if wd != 0:
                     p.mul_(1.0 - lr * wd)
                 p.add_(update.to(dtype=p.dtype), alpha=-lr)
@@ -1019,8 +890,6 @@ def create_optimizer_instance(
 
     if opt_key == "SGD+Mom":
         return SGDMomentumBaseline(params, lr=lr, momentum=cfg.betas[0], weight_decay=cfg.weight_decay)
-    if opt_key == "L-BFGS":
-        return DampedDiagonalQuasiNewtonBaseline(params, lr=lr, weight_decay=cfg.weight_decay)
     if opt_key == "Adam":
         return AdamBaseline(params, lr=lr, betas=cfg.betas, eps=cfg.eps, weight_decay=cfg.weight_decay)
     if opt_key == "AdamW":
@@ -1111,7 +980,7 @@ def execute_all_runtime_experiments(cfg: ExperimentConfig, log_dir: Path) -> dic
     # Experiment 1(b) & 2: Multi-Seed Training Trajectories & Condition Numbers
     # -------------------------------------------------------------------------
     optimizers_to_compare = (
-        "SGD+Mom", "L-BFGS", "Adam", "AdamW", "Muon",
+        "SGD+Mom", "Adam", "AdamW", "Muon",
         "TITAN_Unscaled", "TITAN_NoMom", "TITAN_K3", "TITAN",
     )
 
@@ -1367,9 +1236,29 @@ def execute_all_runtime_experiments(cfg: ExperimentConfig, log_dir: Path) -> dic
         name: trials_stream.read_numeric_column("final_acc", lambda r, n=name: r["optimizer"] == n)
         for name in opt_names_stat
     }
-    friedman_stat, friedman_p = stats.friedmanchisquare(*(stat_arrays[n] for n in opt_names_stat))
-    wilcoxon_aw_stat, wilcoxon_aw_p = stats.wilcoxon(stat_arrays["TITAN"], stat_arrays["AdamW"])
-    wilcoxon_mu_stat, wilcoxon_mu_p = stats.wilcoxon(stat_arrays["TITAN"], stat_arrays["Muon"])
+
+    def _safe_friedman(arrays: list[np.ndarray]) -> tuple[float, float]:
+        if not arrays or min(len(a) for a in arrays) < 2:
+            return 0.0, 1.0
+        if all(np.allclose(a, arrays[0]) for a in arrays[1:]):
+            return 0.0, 1.0
+        stat, pval = stats.friedmanchisquare(*arrays)
+        stat_f = 0.0 if np.isnan(stat) else float(stat)
+        pval_f = 1.0 if np.isnan(pval) else float(pval)
+        return stat_f, pval_f
+
+    def _safe_wilcoxon(x: np.ndarray, y: np.ndarray) -> tuple[float, float]:
+        n = min(len(x), len(y))
+        if n < 2 or np.allclose(x[:n] - y[:n], 0.0):
+            return 0.0, 1.0
+        stat, pval = stats.wilcoxon(x[:n], y[:n])
+        stat_f = 0.0 if np.isnan(stat) else float(stat)
+        pval_f = 1.0 if np.isnan(pval) else float(pval)
+        return stat_f, pval_f
+
+    friedman_stat, friedman_p = _safe_friedman([stat_arrays[n] for n in opt_names_stat])
+    wilcoxon_aw_stat, wilcoxon_aw_p = _safe_wilcoxon(stat_arrays["TITAN"], stat_arrays["AdamW"])
+    wilcoxon_mu_stat, wilcoxon_mu_p = _safe_wilcoxon(stat_arrays["TITAN"], stat_arrays["Muon"])
 
     stats_out_path = log_dir / "runtime_statistical_tests.json"
     with open(stats_out_path, "w", encoding="utf-8") as f:
@@ -1453,7 +1342,6 @@ def generate_figures_from_disk_streams(
         "Muon": "#D95F02",
         "AdamW": "#128264",
         "Adam": "#6A51A3",
-        "L-BFGS": "#D81B60",
         "SGD+Mom": "#5C6770",
     }
 
@@ -1524,7 +1412,7 @@ def generate_figures_from_disk_streams(
     s2 = DiskJSONLStream(paths["fig2"], reset=False)
     fig, (ax1, ax2) = plt.subplots(2, 1, figsize=(6.2, 7.2), constrained_layout=True)
 
-    plot_opts = ("SGD+Mom", "L-BFGS", "Adam", "Muon", "TITAN_Unscaled", "TITAN_K3", "AdamW", "TITAN")
+    plot_opts = ("SGD+Mom", "Adam", "Muon", "TITAN_Unscaled", "TITAN_K3", "AdamW", "TITAN")
     min_acc_seen = 100.0
     max_acc_seen = 0.0
     max_loss_seen = 0.1
@@ -1707,7 +1595,7 @@ def generate_figures_from_disk_streams(
         s5 = DiskJSONLStream(Path(trials_path), reset=False)
         fig, (ax1, ax2) = plt.subplots(1, 2, figsize=(11.5, 4.4), constrained_layout=True)
 
-        opts_order = ["TITAN", "TITAN_K3", "TITAN_Unscaled", "Muon", "AdamW", "Adam", "SGD+Mom", "L-BFGS"]
+        opts_order = ["TITAN", "TITAN_K3", "TITAN_Unscaled", "Muon", "AdamW", "Adam", "SGD+Mom"]
         acc_by_opt = {o: s5.read_numeric_column("final_acc", lambda r, n=o: r["optimizer"] == n) for o in opts_order}
         time_by_opt = {o: s5.read_numeric_column("epoch_ms", lambda r, n=o: r["optimizer"] == n) for o in opts_order}
 

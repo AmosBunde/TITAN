@@ -7,8 +7,8 @@ Authors: Furqan Yaqub Khan and Tawseef Ayoub Shaikh, Member, IEEE
 
 Zero external local file dependencies.
 Executes:
-  1. Table II: Fashion-MNIST with CNN-4 across SGD+Mom, Adam, AdamW, L-BFGS, Muon, TITAN
-     (5 independent runs, 100 epochs, early stopping patience=20).
+  1. Table II: Fashion-MNIST with CNN-4 across SGD+Mom, Adam, AdamW, Muon, TITAN
+     (5 independent runs, 100 epochs).
   2. Fig. 2(b) & Full Combined Fig. 2:
      - (a) CIFAR-10 Top-1 Test Accuracy (loaded from Exp 1 real outcomes if present).
      - (b) Fashion-MNIST Training Cross-Entropy Loss curves directly from real training losses.
@@ -31,6 +31,8 @@ import torchvision.transforms as T
 from torch import nn
 from torch.optim.optimizer import Optimizer
 from torch.utils.data import DataLoader, Subset
+
+from titan_optimizer import TITAN, newton_schulz_orthogonalize
 
 try:
     from scipy import stats
@@ -123,10 +125,6 @@ class OfflineStructuredVisionDataset(torch.utils.data.Dataset):
 
 
 def safe_fmnist(data_dir: str, tr_tf, te_tf, seed: int = 42):
-    raw_dir = os.path.join(data_dir, "FashionMNIST", "raw")
-    has_local_raw = os.path.isdir(raw_dir) and any(
-        f.startswith("train-images") for f in os.listdir(raw_dir)
-    )
     try:
         full_tr = torchvision.datasets.FashionMNIST(
             root=data_dir, train=True, download=True, transform=tr_tf
@@ -191,70 +189,6 @@ def get_fmnist_loaders(
 
 
 # ====================== OPTIMIZERS ==========================================
-def newton_schulz_orthogonalize(
-    matrix: torch.Tensor, steps: int = 3, eps: float = 1e-7
-) -> torch.Tensor:
-    if matrix.ndim != 2:
-        raise ValueError("Expected a 2D matrix.")
-    if matrix.numel() == 0:
-        return matrix
-    dtype = matrix.dtype
-    x = matrix.float()
-    transposed = x.shape[0] > x.shape[1]
-    if transposed:
-        x = x.T
-    x = x / (torch.linalg.vector_norm(x) + eps)
-    a, b, c = 3.4445, -4.7750, 2.0315
-    for _ in range(int(steps)):
-        gram = x @ x.T
-        gram_x = gram @ x
-        x = a * x + b * gram_x + c * (gram @ gram_x)
-    if transposed:
-        x = x.T
-    return x.to(dtype=dtype)
-
-
-class TITAN(Optimizer):
-    def __init__(
-        self, params, lr=0.0005, weight_decay=5e-6, beta=0.85, eps=1e-6, ns_steps=4
-    ):
-        super().__init__(params, {"lr": lr, "weight_decay": weight_decay})
-        self.beta = beta
-        self.eps = eps
-        self.ns_steps = ns_steps
-
-    @torch.no_grad()
-    def step(self, closure=None):
-        loss = None
-        if closure is not None:
-            with torch.enable_grad():
-                loss = closure()
-        for group in self.param_groups:
-            lr, wd = group["lr"], group["weight_decay"]
-            for p in group["params"]:
-                if p.grad is None or not torch.isfinite(p.grad).all():
-                    continue
-                g = p.grad
-                st = self.state[p]
-                if not st:
-                    st["step"] = 0
-                    st["mom"] = torch.zeros_like(p)
-                st["step"] += 1
-                st["mom"].mul_(self.beta).add_(g, alpha=1 - self.beta)
-                if p.ndim >= 2:
-                    mat = st["mom"].reshape(st["mom"].shape[0], -1)
-                    update = newton_schulz_orthogonalize(mat, self.ns_steps).reshape_as(
-                        p
-                    )
-                    update = update / (update.float().square().mean().sqrt() + self.eps)
-                else:
-                    update = st["mom"]
-                if wd:
-                    p.mul_(1 - lr * wd)
-                p.add_(update, alpha=-lr)
-        return loss
-
-
 class MuonBaseline(Optimizer):
     def __init__(self, params, lr=1e-3, weight_decay=1e-4, beta=0.95, ns_steps=5):
         super().__init__(params, {"lr": lr, "weight_decay": weight_decay})
@@ -292,94 +226,6 @@ class MuonBaseline(Optimizer):
         return loss
 
 
-class StochasticDampedLBFGS(Optimizer):
-    def __init__(
-        self, params, lr=1e-2, weight_decay=1e-4, history_size=20, damping=0.2, eps=1e-8
-    ):
-        super().__init__(params, {"lr": lr, "weight_decay": weight_decay})
-        self.history_size = history_size
-        self.damping = damping
-        self.eps = eps
-        self._s_hist, self._y_hist, self._rho_hist = [], [], []
-        self._prev_p, self._prev_g = None, None
-
-    @torch.no_grad()
-    def step(self, closure=None):
-        loss = None
-        if closure is not None:
-            with torch.enable_grad():
-                loss = closure()
-        p_list, g_list = [], []
-        for group in self.param_groups:
-            wd = group["weight_decay"]
-            for p in group["params"]:
-                if p.grad is None:
-                    continue
-                g = p.grad.detach().float()
-                if wd:
-                    g = g.add(p.detach().float(), alpha=wd)
-                p_list.append(p.detach().float().reshape(-1))
-                g_list.append(g.reshape(-1))
-        if not p_list:
-            return loss
-        flat_p, flat_g = torch.cat(p_list), torch.cat(g_list)
-        if not torch.isfinite(flat_g).all():
-            return loss
-        if self._prev_p is not None:
-            s = flat_p - self._prev_p
-            y = flat_g - self._prev_g
-            sy = torch.dot(s, y)
-            ss = torch.dot(s, s) + self.eps
-            if sy < self.damping * ss:
-                theta = (1.0 - self.damping) * ss / (ss - sy + self.eps)
-                y = theta * y + (1.0 - theta) * s
-                sy = torch.dot(s, y)
-            if sy > self.eps:
-                if len(self._s_hist) >= self.history_size:
-                    self._s_hist.pop(0)
-                    self._y_hist.pop(0)
-                    self._rho_hist.pop(0)
-                self._s_hist.append(s)
-                self._y_hist.append(y)
-                self._rho_hist.append(1.0 / (sy + self.eps))
-        self._prev_p, self._prev_g = flat_p.clone(), flat_g.clone()
-        q = flat_g.clone()
-        m = len(self._s_hist)
-        alphas = [0.0] * m
-        for i in range(m - 1, -1, -1):
-            alphas[i] = self._rho_hist[i] * torch.dot(self._s_hist[i], q)
-            q.add_(self._y_hist[i], alpha=-alphas[i])
-        if m > 0:
-            last_y = self._y_hist[-1]
-            gamma = torch.clamp(
-                torch.dot(self._s_hist[-1], last_y)
-                / (torch.dot(last_y, last_y) + self.eps),
-                1e-4,
-                10.0,
-            )
-            r = q * gamma
-        else:
-            r = q
-        for i in range(m):
-            beta_i = self._rho_hist[i] * torch.dot(self._y_hist[i], r)
-            r.add_(self._s_hist[i], alpha=alphas[i] - beta_i)
-        r_rms = r.square().mean().sqrt() + self.eps
-        if r_rms > 10.0:
-            r = r * (10.0 / r_rms)
-        offset = 0
-        for group in self.param_groups:
-            lr = group["lr"]
-            for p in group["params"]:
-                if p.grad is None:
-                    continue
-                n = p.numel()
-                p.add_(
-                    r[offset : offset + n].reshape_as(p).to(dtype=p.dtype), alpha=-lr
-                )
-                offset += n
-        return loss
-
-
 def build_scheduler(
     optimizer: Optimizer,
     scheduler_type: str,
@@ -387,14 +233,25 @@ def build_scheduler(
     steps_per_epoch: int,
     max_lr: float,
 ):
+    if scheduler_type == "warmup_cosine":
+        warmup_ep = min(5, max(1, epochs // 10))
+        scheduler = torch.optim.lr_scheduler.LambdaLR(
+            optimizer,
+            lambda e: (
+                (e + 1) / float(warmup_ep)
+                if e < warmup_ep
+                else 0.5
+                * (1.0 + math.cos(math.pi * (e - warmup_ep) / max(1, epochs - warmup_ep)))
+            ),
+        )
+        return scheduler, False
     if scheduler_type == "cosine":
         scheduler = torch.optim.lr_scheduler.CosineAnnealingLR(
             optimizer, T_max=max(1, epochs), eta_min=max_lr * 1e-2
         )
         return scheduler, False
-    elif scheduler_type == "onecycle":
+    if scheduler_type == "onecycle":
         total_steps = max(1, epochs * steps_per_epoch)
-        # cycle_momentum=False is required because TITAN manages its own self.beta attribute
         scheduler = torch.optim.lr_scheduler.OneCycleLR(
             optimizer,
             max_lr=max_lr,
@@ -404,6 +261,52 @@ def build_scheduler(
         )
         return scheduler, True
     return None, False
+
+
+def make_optimizer(name, model, conv_mode=True, hparams: dict | None = None):
+    k = name.lower()
+    cfg = (hparams or {}).get(k, {})
+    if k == "titan":
+        wd = cfg.get("weight_decay", 0.01)
+        groups = TITAN.build_param_groups(model, weight_decay=wd, conv_mode=conv_mode)
+        return TITAN(
+            groups,
+            lr=cfg.get("lr", 1e-3),
+            weight_decay=wd,
+            betas=(cfg.get("beta1", cfg.get("beta", 0.9)), cfg.get("beta2", 0.999)),
+            eps=cfg.get("eps", 1e-8),
+            ns_steps=cfg.get("ns_steps", 5),
+            conv_mode=conv_mode,
+        )
+    params = model.parameters()
+    if k == "muon":
+        return MuonBaseline(
+            params,
+            lr=cfg.get("lr", 1e-3),
+            weight_decay=cfg.get("weight_decay", 1e-4),
+            beta=cfg.get("beta", 0.95),
+            ns_steps=cfg.get("ns_steps", 5),
+        )
+    if k == "sgd":
+        return torch.optim.SGD(
+            params,
+            lr=cfg.get("lr", 0.05),
+            momentum=cfg.get("momentum", 0.9),
+            weight_decay=cfg.get("weight_decay", 1e-4),
+        )
+    if k == "adam":
+        return torch.optim.Adam(
+            params,
+            lr=cfg.get("lr", 1e-3),
+            weight_decay=cfg.get("weight_decay", 1e-4),
+        )
+    if k == "adamw":
+        return torch.optim.AdamW(
+            params,
+            lr=cfg.get("lr", 1e-3),
+            weight_decay=cfg.get("weight_decay", 1e-4),
+        )
+    raise ValueError(f"Unknown optimizer: {name}")
 
 
 # ====================== CNN-4 ARCHITECTURE ==================================
@@ -465,7 +368,6 @@ def save_exp2_publication_figure(
         "adamw": "#009E73",
         "muon": "#D55E00",
         "titan": "#00468B",
-        "lbfgs": "#E7298A",
     }
     styles = {
         "sgd": ":",
@@ -473,7 +375,6 @@ def save_exp2_publication_figure(
         "adamw": "-.",
         "muon": "-",
         "titan": "-",
-        "lbfgs": "-.",
     }
 
     if c10_curves and any(len(c) > 0 for c in c10_curves.values()):
@@ -608,9 +509,24 @@ def main():
     parser.add_argument("--epochs", type=int, default=100)
     parser.add_argument("--batch-size", type=int, default=128)
     parser.add_argument("--runs", type=int, default=5)
+    parser.add_argument(
+        "--scheduler",
+        type=str,
+        default="warmup_cosine",
+        choices=["warmup_cosine", "cosine", "onecycle", "none"],
+    )
+    parser.add_argument("--hparams-json", type=str, default=None)
+    parser.add_argument("--no-conv-mode", action="store_true")
+    parser.add_argument("--resume", action="store_true")
     parser.add_argument("--quick", action="store_true")
     parser.add_argument("--plot-only", action="store_true")
     args, _ = parser.parse_known_args()
+
+    hparams = {}
+    if args.hparams_json and os.path.exists(args.hparams_json):
+        with open(args.hparams_json, encoding="utf-8") as hf:
+            hparams = json.load(hf)
+    conv_mode = not args.no_conv_mode
 
     os.makedirs(args.output_dir, exist_ok=True)
     out_json = os.path.join(args.output_dir, "table2_fmnist_cnn4_results.json")
@@ -646,7 +562,7 @@ def main():
     optimizers = (
         ["titan", "adamw"]
         if args.quick
-        else ["titan", "muon", "adamw", "adam", "sgd", "lbfgs"]
+        else ["titan", "muon", "adamw", "adam", "sgd"]
     )
 
     device = get_safe_device()
@@ -661,7 +577,7 @@ def main():
     )
 
     results = {"table2": {}, "loss_curves": {}}
-    if os.path.exists(out_json):
+    if args.resume and os.path.exists(out_json):
         try:
             with open(out_json, encoding="utf-8") as f:
                 loaded = json.load(f)
@@ -693,51 +609,20 @@ def main():
             if num_gpus > 1:
                 model = nn.DataParallel(model, device_ids=list(range(num_gpus)))
 
-            if opt_name == "titan":
-                opt = TITAN(
-                    model.parameters(),
-                    lr=0.0005,
-                    weight_decay=5e-6,
-                    beta=0.85,
-                    eps=1e-6,
-                    ns_steps=4,
-                )
-                sched, step_per_batch = build_scheduler(
-                    opt,
-                    scheduler_type="cosine",
-                    epochs=epochs,
-                    steps_per_epoch=len(tr_l),
-                    max_lr=0.0005,
-                )
-            else:
-                if opt_name == "muon":
-                    opt = MuonBaseline(model.parameters(), lr=1e-3, weight_decay=1e-4)
-                elif opt_name == "sgd":
-                    opt = torch.optim.SGD(
-                        model.parameters(), lr=0.05, momentum=0.9, weight_decay=1e-4
-                    )
-                elif opt_name == "adam":
-                    opt = torch.optim.Adam(
-                        model.parameters(), lr=1e-3, weight_decay=1e-4
-                    )
-                elif opt_name == "adamw":
-                    opt = torch.optim.AdamW(
-                        model.parameters(), lr=1e-3, weight_decay=1e-4
-                    )
-                else:
-                    opt = StochasticDampedLBFGS(
-                        model.parameters(), lr=1e-2, weight_decay=1e-4
-                    )
-                sched = torch.optim.lr_scheduler.LambdaLR(
-                    opt,
-                    lambda e: (
-                        (e + 1) / 5.0
-                        if e < 5
-                        else 0.5
-                        * (1.0 + math.cos(math.pi * (e - 5) / max(1, epochs - 5)))
-                    ),
-                )
-                step_per_batch = False
+            opt = make_optimizer(
+                opt_name,
+                model,
+                conv_mode=conv_mode,
+                hparams=hparams,
+            )
+            base_lr = opt.param_groups[0]["lr"]
+            sched, step_per_batch = build_scheduler(
+                opt,
+                scheduler_type=args.scheduler,
+                epochs=epochs,
+                steps_per_epoch=len(tr_l),
+                max_lr=base_lr,
+            )
             scaler = torch.amp.GradScaler(
                 "cuda", init_scale=16384.0, enabled=(device.type == "cuda")
             )

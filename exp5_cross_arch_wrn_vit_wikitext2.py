@@ -5,21 +5,22 @@ STANDALONE SCRIPT 5 (Kaggle 2xT4 GPU / Local Execution)
 Paper: TITAN Optimizer (IEEE TPAMI)
 Authors: Furqan Yaqub Khan and Tawseef Ayoub Shaikh, Member, IEEE
 
-Zero external local file dependencies.
 Executes:
   1. Wide ResNet-28-10 (WRN-28-10) on Fashion-MNIST across AdamW, Muon, and TITAN.
-  2. Vision Transformer (ViT-B/16 adapted for CIFAR-10) across AdamW, Muon, and TITAN.
-  3. 12-Layer Autoregressive Causal Transformer LM on WikiText-2 (validation perplexity).
-  4. Fig. 4(b) Cross-Architecture Generalization chart (600 DPI PNG + Vector PDF).
+  2. Vision Transformer (ViT-Small/4 for CIFAR-10, width 256, depth 6, patch 4) across AdamW, Muon, and TITAN.
+  3. 6-Layer Autoregressive Causal Transformer LM on real WikiText-2 (train + validation splits).
+  4. Fig. 4(b) Cross-Architecture Generalization & Fig. 5 WikiText-2 Validation Perplexity (600 DPI PNG + Vector PDF).
 """
 
 from __future__ import annotations
 
 import argparse
+from collections import Counter
 import json
 import math
 import os
 import time
+import urllib.request
 
 import matplotlib
 import numpy as np
@@ -30,6 +31,8 @@ import torchvision.transforms as T
 from torch import nn
 from torch.optim.optimizer import Optimizer
 from torch.utils.data import DataLoader, Subset, TensorDataset
+
+from titan_optimizer import TITAN, newton_schulz_orthogonalize
 
 matplotlib.use("Agg")
 
@@ -99,6 +102,10 @@ def safe_cifar10(data_dir: str, tr_tf, te_tf, seed: int = 42, quick: bool = Fals
         f.startswith("data_batch") for f in os.listdir(c10_dir)
     )
     if quick and not has_local:
+        print(
+            "[QUICK MODE] Local CIFAR-10 not found; using synthetic vision smoke dataset.",
+            flush=True,
+        )
         full_tr = OfflineStructuredVisionDataset(2000, 3, 32, 10, True, seed)
         return (
             full_tr,
@@ -121,19 +128,17 @@ def safe_cifar10(data_dir: str, tr_tf, te_tf, seed: int = 42, quick: bool = Fals
             f"\n[OFFLINE FALLBACK] CIFAR-10 download blocked ({type(e).__name__}: {e}). Using synthetic.",
             flush=True,
         )
-        full_tr = OfflineStructuredVisionDataset(12000, 3, 32, 10, True, seed)
+        n_tr = 2000 if quick else 12000
+        n_te = 500 if quick else 2000
+        full_tr = OfflineStructuredVisionDataset(n_tr, 3, 32, 10, True, seed)
         return (
             full_tr,
             full_tr,
-            OfflineStructuredVisionDataset(2000, 3, 32, 10, False, seed),
+            OfflineStructuredVisionDataset(n_te, 3, 32, 10, False, seed),
         )
 
 
 def safe_fmnist(data_dir: str, tr_tf, te_tf, seed: int = 42):
-    raw_dir = os.path.join(data_dir, "FashionMNIST", "raw")
-    has_local = os.path.isdir(raw_dir) and any(
-        f.startswith("train-images") for f in os.listdir(raw_dir)
-    )
     try:
         full_tr = torchvision.datasets.FashionMNIST(
             root=data_dir, train=True, download=True, transform=tr_tf
@@ -158,71 +163,109 @@ def safe_fmnist(data_dir: str, tr_tf, te_tf, seed: int = 42):
         )
 
 
+# ====================== WIKITEXT-2 REAL DATASET LOADER ======================
+_WIKITEXT2_URLS = {
+    "train.txt": "https://raw.githubusercontent.com/pytorch/examples/main/word_language_model/data/wikitext-2/train.txt",
+    "valid.txt": "https://raw.githubusercontent.com/pytorch/examples/main/word_language_model/data/wikitext-2/valid.txt",
+    "test.txt": "https://raw.githubusercontent.com/pytorch/examples/main/word_language_model/data/wikitext-2/test.txt",
+}
+
+
+def _ensure_wikitext2_files(data_dir: str) -> tuple[str, str]:
+    wt_dir = os.path.join(data_dir, "wikitext-2")
+    os.makedirs(wt_dir, exist_ok=True)
+    train_path = os.path.join(wt_dir, "train.txt")
+    valid_path = os.path.join(wt_dir, "valid.txt")
+
+    if os.path.exists(train_path) and os.path.exists(valid_path):
+        return train_path, valid_path
+
+    # Check standard raw token filenames if user placed Merity archive files locally.
+    alt_train = os.path.join(wt_dir, "wiki.train.tokens")
+    alt_valid = os.path.join(wt_dir, "wiki.valid.tokens")
+    if os.path.exists(alt_train) and os.path.exists(alt_valid):
+        return alt_train, alt_valid
+
+    # Try HuggingFace datasets if installed, otherwise download official WikiText-2 text files.
+    try:
+        from datasets import load_dataset  # type: ignore
+
+        ds = load_dataset("wikitext", "wikitext-2-raw-v1")
+        with open(train_path, "w", encoding="utf-8") as f:
+            f.write("\n".join(ds["train"]["text"]))
+        with open(valid_path, "w", encoding="utf-8") as f:
+            f.write("\n".join(ds["validation"]["text"]))
+        return train_path, valid_path
+    except Exception:
+        pass
+
+    for fname, url in _WIKITEXT2_URLS.items():
+        dst = os.path.join(wt_dir, fname)
+        if not os.path.exists(dst):
+            try:
+                urllib.request.urlretrieve(url, dst)
+            except Exception as exc:
+                raise RuntimeError(
+                    f"Failed to download WikiText-2 ({fname}) from {url}: {exc}. "
+                    f"Place train.txt and valid.txt in {wt_dir} or install `datasets`."
+                ) from exc
+
+    return train_path, valid_path
+
+
+def _tokenize_file(path: str) -> list[str]:
+    tokens: list[str] = []
+    with open(path, encoding="utf-8") as f:
+        for line in f:
+            words = line.strip().split()
+            if words:
+                tokens.extend(words)
+                tokens.append("<eos>")
+    return tokens
+
+
+def load_wikitext2_splits(
+    data_dir: str,
+    seq_len: int = 64,
+    max_vocab: int = 10000,
+    batch_size: int = 128,
+    quick: bool = False,
+) -> tuple[DataLoader, DataLoader, int]:
+    """Load real WikiText-2 train and validation splits with train-only vocabulary."""
+    train_path, valid_path = _ensure_wikitext2_files(data_dir)
+    train_words = _tokenize_file(train_path)
+    valid_words = _tokenize_file(valid_path)
+
+    counts = Counter(train_words)
+    vocab = ["<unk>"] + [
+        tok for tok, _ in counts.most_common(max(1, max_vocab - 1)) if tok != "<unk>"
+    ]
+    stoi = {tok: idx for idx, tok in enumerate(vocab)}
+    unk_id = stoi["<unk>"]
+
+    def _to_blocks(words: list[str], max_blocks: int | None = None) -> TensorDataset:
+        ids = [stoi.get(w, unk_id) for w in words]
+        n_blocks = len(ids) // seq_len
+        if max_blocks is not None:
+            n_blocks = min(n_blocks, max_blocks)
+        if n_blocks < 1:
+            raise RuntimeError(f"Insufficient tokens ({len(ids)}) for seq_len={seq_len}.")
+        arr = np.asarray(ids[: n_blocks * seq_len], dtype=np.int64).reshape(
+            n_blocks, seq_len
+        )
+        return TensorDataset(
+            torch.from_numpy(arr[:, :-1]).long(),
+            torch.from_numpy(arr[:, 1:]).long(),
+        )
+
+    tr_ds = _to_blocks(train_words, max_blocks=256 if quick else None)
+    va_ds = _to_blocks(valid_words, max_blocks=64 if quick else None)
+    tr_loader = DataLoader(tr_ds, batch_size=batch_size, shuffle=True, num_workers=0)
+    va_loader = DataLoader(va_ds, batch_size=batch_size, shuffle=False, num_workers=0)
+    return tr_loader, va_loader, len(vocab)
+
+
 # ====================== OPTIMIZERS ==========================================
-def newton_schulz_orthogonalize(
-    matrix: torch.Tensor, steps: int = 3, eps: float = 1e-7
-) -> torch.Tensor:
-    if matrix.ndim != 2:
-        raise ValueError("Expected a 2D matrix.")
-    if matrix.numel() == 0:
-        return matrix
-    dtype = matrix.dtype
-    x = matrix.float()
-    transposed = x.shape[0] > x.shape[1]
-    if transposed:
-        x = x.T
-    x = x / (torch.linalg.vector_norm(x) + eps)
-    a, b, c = 3.4445, -4.7750, 2.0315
-    for _ in range(int(steps)):
-        gram = x @ x.T
-        gram_x = gram @ x
-        x = a * x + b * gram_x + c * (gram @ gram_x)
-    if transposed:
-        x = x.T
-    return x.to(dtype=dtype)
-
-
-class TITAN(Optimizer):
-    def __init__(
-        self, params, lr=0.0005, weight_decay=5e-6, beta=0.85, eps=1e-6, ns_steps=4
-    ):
-        super().__init__(params, {"lr": lr, "weight_decay": weight_decay})
-        self.beta = beta
-        self.eps = eps
-        self.ns_steps = ns_steps
-
-    @torch.no_grad()
-    def step(self, closure=None):
-        loss = None
-        if closure is not None:
-            with torch.enable_grad():
-                loss = closure()
-        for group in self.param_groups:
-            lr, wd = group["lr"], group["weight_decay"]
-            for p in group["params"]:
-                if p.grad is None or not torch.isfinite(p.grad).all():
-                    continue
-                g = p.grad
-                st = self.state[p]
-                if not st:
-                    st["step"] = 0
-                    st["mom"] = torch.zeros_like(p)
-                st["step"] += 1
-                st["mom"].mul_(self.beta).add_(g, alpha=1 - self.beta)
-                if p.ndim >= 2:
-                    mat = st["mom"].reshape(st["mom"].shape[0], -1)
-                    update = newton_schulz_orthogonalize(mat, self.ns_steps).reshape_as(
-                        p
-                    )
-                    update = update / (update.float().square().mean().sqrt() + self.eps)
-                else:
-                    update = st["mom"]
-                if wd:
-                    p.mul_(1 - lr * wd)
-                p.add_(update, alpha=-lr)
-        return loss
-
-
 class MuonBaseline(Optimizer):
     def __init__(self, params, lr=1e-3, weight_decay=1e-4, beta=0.95, ns_steps=5):
         super().__init__(params, {"lr": lr, "weight_decay": weight_decay})
@@ -267,14 +310,25 @@ def build_scheduler(
     steps_per_epoch: int,
     max_lr: float,
 ):
+    if scheduler_type == "warmup_cosine":
+        warmup_ep = min(5, max(1, epochs // 10))
+        scheduler = torch.optim.lr_scheduler.LambdaLR(
+            optimizer,
+            lambda e: (
+                (e + 1) / float(warmup_ep)
+                if e < warmup_ep
+                else 0.5
+                * (1.0 + math.cos(math.pi * (e - warmup_ep) / max(1, epochs - warmup_ep)))
+            ),
+        )
+        return scheduler, False
     if scheduler_type == "cosine":
         scheduler = torch.optim.lr_scheduler.CosineAnnealingLR(
             optimizer, T_max=max(1, epochs), eta_min=max_lr * 1e-2
         )
         return scheduler, False
-    elif scheduler_type == "onecycle":
+    if scheduler_type == "onecycle":
         total_steps = max(1, epochs * steps_per_epoch)
-        # cycle_momentum=False is required because TITAN manages its own self.beta attribute
         scheduler = torch.optim.lr_scheduler.OneCycleLR(
             optimizer,
             max_lr=max_lr,
@@ -284,6 +338,43 @@ def build_scheduler(
         )
         return scheduler, True
     return None, False
+
+
+def make_exp5_optimizer(
+    opt_name: str,
+    model: nn.Module,
+    conv_mode: bool = False,
+    hparams: dict | None = None,
+):
+    k = opt_name.lower()
+    cfg = (hparams or {}).get(k, {})
+    if k == "titan":
+        wd = cfg.get("weight_decay", 0.01)
+        groups = TITAN.build_param_groups(
+            model, weight_decay=wd, conv_mode=conv_mode
+        )
+        return TITAN(
+            groups,
+            lr=cfg.get("lr", 1e-3),
+            weight_decay=wd,
+            betas=(cfg.get("beta1", cfg.get("beta", 0.9)), cfg.get("beta2", 0.999)),
+            eps=cfg.get("eps", 1e-8),
+            ns_steps=cfg.get("ns_steps", 5),
+            conv_mode=conv_mode,
+        )
+    if k == "muon":
+        return MuonBaseline(
+            model.parameters(),
+            lr=cfg.get("lr", 1e-3),
+            weight_decay=cfg.get("weight_decay", 1e-4),
+            beta=cfg.get("beta", 0.95),
+            ns_steps=cfg.get("ns_steps", 5),
+        )
+    return torch.optim.AdamW(
+        model.parameters(),
+        lr=cfg.get("lr", 1e-3),
+        weight_decay=cfg.get("weight_decay", 1e-4),
+    )
 
 
 # ====================== BACKBONE ARCHITECTURES ==============================
@@ -398,6 +489,8 @@ class TransformerLM(nn.Module):
         self.blocks = nn.TransformerEncoder(layer, num_layers=depth)
         self.ln = nn.LayerNorm(dim)
         self.head = nn.Linear(dim, vocab_size, bias=False)
+        nn.init.normal_(self.tok.weight, mean=0.0, std=0.02)
+        nn.init.normal_(self.pos.weight, mean=0.0, std=0.02)
         self.head.weight = self.tok.weight
 
     def forward(self, idx):
@@ -452,16 +545,17 @@ def save_exp5_publication_figure(
                 wrn_dict[k] = float(res["wrn28_10_fmnist"][k])
 
     vit_dict = {}
-    if res and "vit_b16_cifar10" in res and isinstance(res["vit_b16_cifar10"], dict):
+    vit_section = res.get("vit_cifar10", res.get("vit_b16_cifar10", {})) if res else {}
+    if isinstance(vit_section, dict):
         for k in ["adamw", "muon", "titan"]:
-            if k in res["vit_b16_cifar10"] and res["vit_b16_cifar10"][k] is not None:
-                vit_dict[k] = float(res["vit_b16_cifar10"][k])
+            if k in vit_section and vit_section[k] is not None:
+                vit_dict[k] = float(vit_section[k])
 
     candidate_benchmarks = [
         ("ResNet-18\n(C-10)", r18_dict),
         ("ResNet-50\n(C-10)", r50_dict),
         ("WRN-28-10\n(FMNIST)", wrn_dict),
-        ("ViT-B/16\n(C-10)", vit_dict),
+        ("ViT-Small/4\n(C-10)", vit_dict),
     ]
     active_benchmarks = [(name, d) for name, d in candidate_benchmarks if len(d) > 0]
 
@@ -580,9 +674,24 @@ def main():
     parser.add_argument("--epochs-vit", type=int, default=90)
     parser.add_argument("--epochs-lm", type=int, default=20)
     parser.add_argument("--batch-size", type=int, default=128)
+    parser.add_argument(
+        "--scheduler",
+        type=str,
+        default="warmup_cosine",
+        choices=["warmup_cosine", "cosine", "onecycle", "none"],
+    )
+    parser.add_argument("--hparams-json", type=str, default=None)
+    parser.add_argument("--no-conv-mode", action="store_true")
+    parser.add_argument("--resume", action="store_true")
     parser.add_argument("--quick", action="store_true")
     parser.add_argument("--plot-only", action="store_true")
     args, _ = parser.parse_known_args()
+
+    hparams = {}
+    if args.hparams_json and os.path.exists(args.hparams_json):
+        with open(args.hparams_json, encoding="utf-8") as hf:
+            hparams = json.load(hf)
+    conv_mode = not args.no_conv_mode
 
     os.makedirs(args.output_dir, exist_ok=True)
     out_json = os.path.join(args.output_dir, "cross_arch_and_wikitext2_results.json")
@@ -653,11 +762,11 @@ def main():
 
     results = {
         "wrn28_10_fmnist": {},
-        "vit_b16_cifar10": {},
-        "wikitext2_perplexity": {},
+        "vit_cifar10": {},
+        "wikitext2_val_perplexity": {},
         "wikitext2_ppl_curves": {},
     }
-    if os.path.exists(out_json):
+    if args.resume and os.path.exists(out_json):
         try:
             with open(out_json, encoding="utf-8") as f:
                 loaded = json.load(f)
@@ -667,8 +776,8 @@ def main():
             pass
 
     results.setdefault("wrn28_10_fmnist", {})
-    results.setdefault("vit_b16_cifar10", {})
-    results.setdefault("wikitext2_perplexity", {})
+    results.setdefault("vit_cifar10", {})
+    results.setdefault("wikitext2_val_perplexity", {})
     results.setdefault("wikitext2_ppl_curves", {})
 
     # 1. WRN-28-10 on Fashion-MNIST
@@ -705,32 +814,16 @@ def main():
         model = WRN28_10(10, 1, widen_factor=w_factor).to(device)
         if num_gpus > 1:
             model = nn.DataParallel(model, device_ids=list(range(num_gpus)))
-        if opt_name == "titan":
-            opt = TITAN(
-                model.parameters(),
-                lr=0.0005,
-                weight_decay=5e-6,
-                beta=0.85,
-                eps=1e-6,
-                ns_steps=4,
-            )
-            sched, step_per_batch = build_scheduler(
-                opt,
-                scheduler_type="cosine",
-                epochs=ep_wrn,
-                steps_per_epoch=len(tr_l_fm),
-                max_lr=0.0005,
-            )
-        elif opt_name == "muon":
-            opt = MuonBaseline(model.parameters(), lr=1e-3, weight_decay=1e-4)
-            sched, step_per_batch = build_scheduler(
-                opt, "cosine", ep_wrn, len(tr_l_fm), 1e-3
-            )
-        else:
-            opt = torch.optim.AdamW(model.parameters(), lr=1e-3, weight_decay=1e-4)
-            sched, step_per_batch = build_scheduler(
-                opt, "cosine", ep_wrn, len(tr_l_fm), 1e-3
-            )
+        opt = make_exp5_optimizer(
+            opt_name, model, conv_mode=conv_mode, hparams=hparams
+        )
+        sched, step_per_batch = build_scheduler(
+            opt,
+            scheduler_type=args.scheduler,
+            epochs=ep_wrn,
+            steps_per_epoch=len(tr_l_fm),
+            max_lr=opt.param_groups[0]["lr"],
+        )
         scaler = torch.amp.GradScaler(
             "cuda", init_scale=16384.0, enabled=(device.type == "cuda")
         )
@@ -777,7 +870,7 @@ def main():
         with open(out_json, "w") as f:
             json.dump(results, f, indent=2)
 
-    # 2. ViT-B/16 on CIFAR-10
+    # 2. ViT-Small/4 (width 256, depth 6, patch 4) on CIFAR-10
     mean_c, std_c = (0.4914, 0.4822, 0.4465), (0.2023, 0.1994, 0.2010)
     tr_c10, _, te_c10 = safe_cifar10(
         args.data_dir,
@@ -812,32 +905,14 @@ def main():
         model = ViTCIFAR(32, 4, 10, dim=256, depth=v_depth, heads=8).to(device)
         if num_gpus > 1:
             model = nn.DataParallel(model, device_ids=list(range(num_gpus)))
-        if opt_name == "titan":
-            opt = TITAN(
-                model.parameters(),
-                lr=0.0005,
-                weight_decay=5e-6,
-                beta=0.85,
-                eps=1e-6,
-                ns_steps=4,
-            )
-            sched, step_per_batch = build_scheduler(
-                opt,
-                scheduler_type="cosine",
-                epochs=ep_vit,
-                steps_per_epoch=len(tr_l_c10),
-                max_lr=0.0005,
-            )
-        elif opt_name == "muon":
-            opt = MuonBaseline(model.parameters(), lr=1e-3, weight_decay=1e-4)
-            sched, step_per_batch = build_scheduler(
-                opt, "cosine", ep_vit, len(tr_l_c10), 1e-3
-            )
-        else:
-            opt = torch.optim.AdamW(model.parameters(), lr=1e-3, weight_decay=1e-4)
-            sched, step_per_batch = build_scheduler(
-                opt, "cosine", ep_vit, len(tr_l_c10), 1e-3
-            )
+        opt = make_exp5_optimizer(opt_name, model, conv_mode=False, hparams=hparams)
+        sched, step_per_batch = build_scheduler(
+            opt,
+            scheduler_type=args.scheduler,
+            epochs=ep_vit,
+            steps_per_epoch=len(tr_l_c10),
+            max_lr=opt.param_groups[0]["lr"],
+        )
         scaler = torch.amp.GradScaler(
             "cuda", init_scale=16384.0, enabled=(device.type == "cuda")
         )
@@ -867,7 +942,7 @@ def main():
                 if step_taken or getattr(opt, "_opt_called", False):
                     sched.step()
             print(
-                f"  [ViT-B/16 | {opt_name.upper()}] Epoch {ep + 1}/{ep_vit} - Loss: {loss.item():.4f} | Time: {time.perf_counter() - t0:.2f}s",
+                f"  [ViT-Small/4 | {opt_name.upper()}] Epoch {ep + 1}/{ep_vit} - Loss: {loss.item():.4f} | Time: {time.perf_counter() - t0:.2f}s",
                 flush=True,
             )
 
@@ -879,20 +954,20 @@ def main():
                 c += model(x).argmax(1).eq(y).sum().item()
                 tot += y.size(0)
         acc = 100.0 * c / max(1, tot)
-        results.setdefault("vit_b16_cifar10", {})[opt_name] = float(acc)
-        print(f"[ViT-B/16 CIFAR-10 | {opt_name.upper()}] Acc={acc:.2f}%", flush=True)
+        results.setdefault("vit_cifar10", {})[opt_name] = float(acc)
+        print(f"[ViT-Small/4 CIFAR-10 | {opt_name.upper()}] Acc={acc:.2f}%", flush=True)
         with open(out_json, "w") as f:
             json.dump(results, f, indent=2)
 
-    # 3. 12-layer Transformer on WikiText-2
-    vocab_size, seq_len = 1000, 64
-    rng = np.random.RandomState(42)
-    lm_tokens = rng.randint(0, vocab_size, size=(800 if args.quick else 2000, seq_len))
-    lm_dataset = TensorDataset(
-        torch.from_numpy(lm_tokens[:, :-1]).long(),
-        torch.from_numpy(lm_tokens[:, 1:]).long(),
+    # 3. 6-layer Causal Transformer LM on real WikiText-2 (train + validation splits)
+    seq_len = 64
+    lm_tr, lm_val, vocab_size = load_wikitext2_splits(
+        args.data_dir,
+        seq_len=seq_len,
+        max_vocab=10000,
+        batch_size=batch_size,
+        quick=args.quick,
     )
-    lm_tr = DataLoader(lm_dataset, batch_size=batch_size, shuffle=True)
 
     for opt_name in opts:
         torch.manual_seed(42)
@@ -900,40 +975,24 @@ def main():
         model = TransformerLM(
             vocab_size=vocab_size, dim=128, depth=lm_depth, heads=4, max_seq_len=seq_len
         ).to(device)
-        if opt_name == "titan":
-            opt = TITAN(
-                model.parameters(),
-                lr=0.0005,
-                weight_decay=5e-6,
-                beta=0.85,
-                eps=1e-6,
-                ns_steps=4,
-            )
-            sched, step_per_batch = build_scheduler(
-                opt,
-                scheduler_type="cosine",
-                epochs=ep_lm,
-                steps_per_epoch=len(lm_tr),
-                max_lr=0.0005,
-            )
-        elif opt_name == "muon":
-            opt = MuonBaseline(model.parameters(), lr=1e-3, weight_decay=1e-4)
-            sched, step_per_batch = None, False
-        else:
-            opt = torch.optim.AdamW(model.parameters(), lr=1e-3, weight_decay=1e-4)
-            sched, step_per_batch = None, False
+        opt = make_exp5_optimizer(opt_name, model, conv_mode=False, hparams=hparams)
+        sched, step_per_batch = build_scheduler(
+            opt,
+            scheduler_type=args.scheduler,
+            epochs=ep_lm,
+            steps_per_epoch=len(lm_tr),
+            max_lr=opt.param_groups[0]["lr"],
+        )
         scaler = torch.amp.GradScaler(
             "cuda", init_scale=16384.0, enabled=(device.type == "cuda")
         )
         criterion = nn.CrossEntropyLoss()
 
-        # Per-epoch perplexity curve (tracked from epoch-averaged training loss)
         ppl_curve: list[float] = []
         val_loss = 0.0
         for ep in range(ep_lm):
             model.train()
             t0 = time.perf_counter()
-            ep_loss_sum, ep_n_batches = 0.0, 0
             step_taken = False
             for x, y in lm_tr:
                 x, y = x.to(device, non_blocking=True), y.to(device, non_blocking=True)
@@ -952,26 +1011,42 @@ def main():
                     step_taken = True
                     if sched is not None and step_per_batch:
                         sched.step()
-                ep_loss_sum += loss.item()
-                ep_n_batches += 1
-            val_loss = ep_loss_sum / max(1, ep_n_batches)
             if sched is not None and not step_per_batch:
                 if step_taken or getattr(opt, "_opt_called", False):
                     sched.step()
+
+            # Held-out WikiText-2 validation perplexity evaluation
+            model.eval()
+            val_loss_sum, val_tokens = 0.0, 0
+            with torch.no_grad():
+                for x, y in lm_val:
+                    x, y = (
+                        x.to(device, non_blocking=True),
+                        y.to(device, non_blocking=True),
+                    )
+                    with torch.amp.autocast("cuda", enabled=(device.type == "cuda")):
+                        logits = model(x)
+                        v_loss = criterion(
+                            logits.reshape(-1, vocab_size), y.reshape(-1)
+                        )
+                    n_tok = y.numel()
+                    val_loss_sum += v_loss.item() * n_tok
+                    val_tokens += n_tok
+            val_loss = val_loss_sum / max(1, val_tokens)
             ep_ppl = float(math.exp(min(val_loss, 20.0)))
             ppl_curve.append(ep_ppl)
             print(
-                f"  [Transformer LM | {opt_name.upper()}] Epoch {ep + 1}/{ep_lm}"
-                f" - Loss: {val_loss:.4f}  PPL: {ep_ppl:.2f}"
+                f"  [Transformer LM (depth={lm_depth}) | {opt_name.upper()}] Epoch {ep + 1}/{ep_lm}"
+                f" - Val Loss: {val_loss:.4f}  Val PPL: {ep_ppl:.2f}"
                 f" | Time: {time.perf_counter() - t0:.2f}s",
                 flush=True,
             )
 
         final_ppl = ppl_curve[-1] if ppl_curve else float(math.exp(min(val_loss, 20.0)))
-        results.setdefault("wikitext2_perplexity", {})[opt_name] = final_ppl
+        results.setdefault("wikitext2_val_perplexity", {})[opt_name] = final_ppl
         results.setdefault("wikitext2_ppl_curves", {})[opt_name] = ppl_curve
         print(
-            f"[Transformer LM WikiText-2 | {opt_name.upper()}] Final Perplexity={final_ppl:.2f}",
+            f"[Transformer LM WikiText-2 | {opt_name.upper()}] Final Val Perplexity={final_ppl:.2f}",
             flush=True,
         )
         with open(out_json, "w") as f:

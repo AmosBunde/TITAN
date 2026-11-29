@@ -23,6 +23,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import math
 import os
 import time
 
@@ -35,6 +36,8 @@ import torchvision.transforms as T
 from torch import nn
 from torch.optim.optimizer import Optimizer
 from torch.utils.data import DataLoader, Subset
+
+from titan_optimizer import TITAN, newton_schulz_orthogonalize
 
 matplotlib.use("Agg")
 
@@ -103,11 +106,15 @@ def safe_cifar10(data_dir: str, tr_tf, te_tf, seed: int = 42, quick: bool = Fals
         f.startswith("data_batch") for f in os.listdir(c10_dir)
     )
     if quick and not has_local:
-        full_tr = OfflineStructuredVisionDataset(20000, 3, 32, 10, True, seed)
+        print(
+            "[QUICK MODE] Local CIFAR-10 not found; using synthetic vision smoke dataset.",
+            flush=True,
+        )
+        full_tr = OfflineStructuredVisionDataset(2000, 3, 32, 10, True, seed)
         return (
             full_tr,
             full_tr,
-            OfflineStructuredVisionDataset(5000, 3, 32, 10, False, seed),
+            OfflineStructuredVisionDataset(500, 3, 32, 10, False, seed),
         )
     try:
         full_tr = torchvision.datasets.CIFAR10(
@@ -125,19 +132,17 @@ def safe_cifar10(data_dir: str, tr_tf, te_tf, seed: int = 42, quick: bool = Fals
             f"\n[OFFLINE FALLBACK] CIFAR-10 download blocked ({type(e).__name__}: {e}). Using synthetic.",
             flush=True,
         )
-        full_tr = OfflineStructuredVisionDataset(12000, 3, 32, 10, True, seed)
+        n_tr = 2000 if quick else 12000
+        n_te = 500 if quick else 2000
+        full_tr = OfflineStructuredVisionDataset(n_tr, 3, 32, 10, True, seed)
         return (
             full_tr,
             full_tr,
-            OfflineStructuredVisionDataset(2000, 3, 32, 10, False, seed),
+            OfflineStructuredVisionDataset(n_te, 3, 32, 10, False, seed),
         )
 
 
 def safe_fmnist(data_dir: str, tr_tf, te_tf, seed: int = 42):
-    raw_dir = os.path.join(data_dir, "FashionMNIST", "raw")
-    has_local = os.path.isdir(raw_dir) and any(
-        f.startswith("train-images") for f in os.listdir(raw_dir)
-    )
     try:
         full_tr = torchvision.datasets.FashionMNIST(
             root=data_dir, train=True, download=True, transform=tr_tf
@@ -163,81 +168,20 @@ def safe_fmnist(data_dir: str, tr_tf, te_tf, seed: int = 42):
 
 
 # ====================== OPTIMIZERS ==========================================
-def newton_schulz_orthogonalize(
-    matrix: torch.Tensor, steps: int = 3, eps: float = 1e-7
-) -> torch.Tensor:
-    if matrix.ndim != 2:
-        raise ValueError("Expected a 2D matrix.")
-    if matrix.numel() == 0:
-        return matrix
-    dtype = matrix.dtype
-    x = matrix.float()
-    transposed = x.shape[0] > x.shape[1]
-    if transposed:
-        x = x.T
-    x = x / (torch.linalg.vector_norm(x) + eps)
-    a, b, c = 3.4445, -4.7750, 2.0315
-    for _ in range(int(steps)):
-        gram = x @ x.T
-        gram_x = gram @ x
-        x = a * x + b * gram_x + c * (gram @ gram_x)
-    if transposed:
-        x = x.T
-    return x.to(dtype=dtype)
-
-
-class TITAN(Optimizer):
-    def __init__(
-        self, params, lr=0.0005, weight_decay=5e-6, beta=0.85, eps=1e-6, ns_steps=4
-    ):
-        super().__init__(params, {"lr": lr, "weight_decay": weight_decay})
-        self.beta = beta
-        self.eps = eps
-        self.ns_steps = ns_steps
-
-    @torch.no_grad()
-    def step(self, closure=None):
-        loss = None
-        if closure is not None:
-            with torch.enable_grad():
-                loss = closure()
-        for group in self.param_groups:
-            lr, wd = group["lr"], group["weight_decay"]
-            for p in group["params"]:
-                if p.grad is None or not torch.isfinite(p.grad).all():
-                    continue
-                g = p.grad
-                st = self.state[p]
-                if not st:
-                    st["step"] = 0
-                    st["mom"] = torch.zeros_like(p)
-                st["step"] += 1
-                st["mom"].mul_(self.beta).add_(g, alpha=1 - self.beta)
-                if p.ndim >= 2:
-                    mat = st["mom"].reshape(st["mom"].shape[0], -1)
-                    update = newton_schulz_orthogonalize(mat, self.ns_steps).reshape_as(
-                        p
-                    )
-                    update = update / (update.float().square().mean().sqrt() + self.eps)
-                else:
-                    update = st["mom"]
-                if wd:
-                    p.mul_(1 - lr * wd)
-                p.add_(update, alpha=-lr)
-        return loss
-
-
 class TITANAdaptive(Optimizer):
+    """Ablation variant blending TITAN Newton-Schulz and Adam updates."""
+
     def __init__(
         self,
         params,
-        lr=0.0005,
-        weight_decay=5e-6,
-        beta1=0.85,
+        lr=1e-3,
+        weight_decay=0.01,
+        beta1=0.9,
         beta2=0.999,
         alpha=0.5,
-        eps=1e-6,
-        ns_steps=4,
+        eps=1e-8,
+        ns_steps=5,
+        conv_mode=True,
     ):
         super().__init__(params, {"lr": lr, "weight_decay": weight_decay})
         self.beta1 = beta1
@@ -245,6 +189,7 @@ class TITANAdaptive(Optimizer):
         self.alpha = alpha
         self.eps = eps
         self.ns_steps = ns_steps
+        self.conv_mode = conv_mode
 
     @torch.no_grad()
     def step(self, closure=None):
@@ -257,90 +202,34 @@ class TITANAdaptive(Optimizer):
             for p in group["params"]:
                 if p.grad is None or not torch.isfinite(p.grad).all():
                     continue
-                g = p.grad
+                g = p.grad.float()
                 st = self.state[p]
                 if not st:
                     st["step"] = 0
-                    st["mom"] = torch.zeros_like(p)
-                    st["var"] = torch.zeros_like(p)
+                    st["m"] = torch.zeros_like(p, dtype=torch.float32)
+                    st["v"] = torch.zeros_like(p, dtype=torch.float32)
                 st["step"] += 1
-                st["mom"].mul_(self.beta1).add_(g, alpha=1 - self.beta1)
-                st["var"].mul_(self.beta2).addcmul_(g, g, value=1 - self.beta2)
+                st["m"].mul_(self.beta1).add_(g, alpha=1.0 - self.beta1)
+                st["v"].mul_(self.beta2).addcmul_(g, g, value=1.0 - self.beta2)
 
-                if p.ndim >= 2:
-                    mat = st["mom"].reshape(st["mom"].shape[0], -1)
-                    u_ns = newton_schulz_orthogonalize(mat, self.ns_steps).reshape_as(p)
-                    u_ns = u_ns / (u_ns.float().square().mean().sqrt() + self.eps)
+                m_hat = st["m"] / (1.0 - self.beta1 ** st["step"])
+                v_hat = st["v"] / (1.0 - self.beta2 ** st["step"])
+                u_adam = m_hat / (v_hat.sqrt() + self.eps)
+
+                if p.ndim == 2 or (self.conv_mode and p.ndim > 2):
+                    mat = st["m"].reshape(st["m"].shape[0], -1) if p.ndim > 2 else st["m"]
+                    u_ns = newton_schulz_orthogonalize(
+                        mat, steps=self.ns_steps, eps=self.eps
+                    ).float()
+                    scale = math.sqrt(max(1.0, mat.shape[0] / max(1, mat.shape[1])))
+                    u_ns = (u_ns * scale).reshape_as(p)
                 else:
-                    u_ns = st["mom"]
+                    u_ns = u_adam
 
-                bias_c2 = 1.0 - self.beta2 ** st["step"]
-                u_adam = st["mom"] / (st["var"].div(bias_c2).sqrt().add_(self.eps))
                 update = self.alpha * u_ns + (1.0 - self.alpha) * u_adam
                 if wd:
-                    p.mul_(1 - lr * wd)
-                p.add_(update, alpha=-lr)
-        return loss
-
-
-class TITANAblation(Optimizer):
-    def __init__(
-        self,
-        params,
-        lr=0.0005,
-        weight_decay=5e-6,
-        beta=0.85,
-        eps=1e-6,
-        ns_steps=4,
-        use_ns=True,
-        use_rms_norm=True,
-        use_momentum=True,
-    ):
-        super().__init__(params, {"lr": lr, "weight_decay": weight_decay})
-        self.beta = beta if use_momentum else 0.0
-        self.eps = eps
-        self.ns_steps = ns_steps
-        self.use_ns = use_ns
-        self.use_rms_norm = use_rms_norm
-        self.use_momentum = use_momentum
-
-    @torch.no_grad()
-    def step(self, closure=None):
-        loss = None
-        if closure is not None:
-            with torch.enable_grad():
-                loss = closure()
-        for group in self.param_groups:
-            lr, wd = group["lr"], group["weight_decay"]
-            for p in group["params"]:
-                if p.grad is None or not torch.isfinite(p.grad).all():
-                    continue
-                g = p.grad
-                st = self.state[p]
-                if not st:
-                    st["step"] = 0
-                    st["mom"] = torch.zeros_like(p)
-                st["step"] += 1
-                if self.use_momentum:
-                    st["mom"].mul_(self.beta).add_(g, alpha=1 - self.beta)
-                    base = st["mom"]
-                else:
-                    base = g.clone()
-
-                if p.ndim >= 2 and self.use_ns:
-                    mat = base.reshape(base.shape[0], -1)
-                    update = newton_schulz_orthogonalize(mat, self.ns_steps).reshape_as(
-                        p
-                    )
-                else:
-                    update = base
-
-                if self.use_rms_norm:
-                    update = update / (update.float().square().mean().sqrt() + self.eps)
-
-                if wd:
-                    p.mul_(1 - lr * wd)
-                p.add_(update, alpha=-lr)
+                    p.mul_(1.0 - lr * wd)
+                p.add_(update.to(dtype=p.dtype), alpha=-lr)
         return loss
 
 
@@ -388,14 +277,25 @@ def build_scheduler(
     steps_per_epoch: int,
     max_lr: float,
 ):
+    if scheduler_type == "warmup_cosine":
+        warmup_ep = min(5, max(1, epochs // 10))
+        scheduler = torch.optim.lr_scheduler.LambdaLR(
+            optimizer,
+            lambda e: (
+                (e + 1) / float(warmup_ep)
+                if e < warmup_ep
+                else 0.5
+                * (1.0 + math.cos(math.pi * (e - warmup_ep) / max(1, epochs - warmup_ep)))
+            ),
+        )
+        return scheduler, False
     if scheduler_type == "cosine":
         scheduler = torch.optim.lr_scheduler.CosineAnnealingLR(
             optimizer, T_max=max(1, epochs), eta_min=max_lr * 1e-2
         )
         return scheduler, False
-    elif scheduler_type == "onecycle":
+    if scheduler_type == "onecycle":
         total_steps = max(1, epochs * steps_per_epoch)
-        # cycle_momentum=False is required because TITAN manages its own self.beta attribute
         scheduler = torch.optim.lr_scheduler.OneCycleLR(
             optimizer,
             max_lr=max_lr,
@@ -730,13 +630,13 @@ def save_exp3_publication_figure(output_dir: str, k_sweep: dict, lr_sweep: dict)
 
 
 # ====================== TRAIN / EVAL HELPER =================================
-def train_and_eval(model, opt, tr_l, te_l, epochs, device, desc=""):
-    is_titan = isinstance(opt, (TITAN, TITANAdaptive, TITANAblation))
-    sched_type = "cosine" if is_titan else "cosine"
-    max_lr = opt.param_groups[0].get("lr", 0.0005)
+def train_and_eval(
+    model, opt, tr_l, te_l, epochs, device, desc="", scheduler_type="warmup_cosine"
+):
+    max_lr = opt.param_groups[0].get("lr", 1e-3)
     sched, step_per_batch = build_scheduler(
         opt,
-        scheduler_type=sched_type,
+        scheduler_type=scheduler_type,
         epochs=epochs,
         steps_per_epoch=len(tr_l),
         max_lr=max_lr,
@@ -797,13 +697,31 @@ def main():
     )
     parser.add_argument("--data-dir", type=str, default="./data")
     parser.add_argument("--output-dir", type=str, default="./outputs_exp3")
-    parser.add_argument("--epochs-c10", type=int, default=100)
+    parser.add_argument("--epochs-c10", type=int, default=200)
     parser.add_argument("--epochs-fm", type=int, default=40)
     parser.add_argument("--batch-size", type=int, default=128)
     parser.add_argument("--runs", type=int, default=3)
+    parser.add_argument(
+        "--scheduler",
+        type=str,
+        default="warmup_cosine",
+        choices=["warmup_cosine", "cosine", "onecycle", "none"],
+    )
+    parser.add_argument("--hparams-json", type=str, default=None)
+    parser.add_argument("--no-conv-mode", action="store_true")
+    parser.add_argument("--resume", action="store_true")
     parser.add_argument("--quick", action="store_true")
     parser.add_argument("--plot-only", action="store_true")
     args, _ = parser.parse_known_args()
+
+    hparams = {}
+    if args.hparams_json and os.path.exists(args.hparams_json):
+        with open(args.hparams_json, encoding="utf-8") as hf:
+            hparams = json.load(hf)
+    conv_mode = not args.no_conv_mode
+    t_cfg = hparams.get("titan", {})
+    m_cfg = hparams.get("muon", {})
+    a_cfg = hparams.get("adamw", {})
 
     os.makedirs(args.output_dir, exist_ok=True)
     out_json = os.path.join(args.output_dir, "table4_ablation_and_fig3_results.json")
@@ -836,62 +754,92 @@ def main():
         flush=True,
     )
 
+    t_lr = t_cfg.get("lr", 1e-3)
+    t_wd = t_cfg.get("weight_decay", 0.01)
+    t_betas = (t_cfg.get("beta1", t_cfg.get("beta", 0.9)), t_cfg.get("beta2", 0.999))
+    t_eps = t_cfg.get("eps", 1e-8)
+    t_ns = t_cfg.get("ns_steps", 5)
+
     variants = [
         (
             "TITAN (Full)",
-            lambda p, lr: TITAN(
-                p, lr=lr, weight_decay=5e-6, beta=0.85, eps=1e-6, ns_steps=4
+            lambda m, lr: TITAN(
+                TITAN.build_param_groups(m, weight_decay=t_wd, conv_mode=conv_mode),
+                lr=lr,
+                weight_decay=t_wd,
+                betas=t_betas,
+                eps=t_eps,
+                ns_steps=t_ns,
+                conv_mode=conv_mode,
             ),
         ),
         (
             "TITANAdaptive",
-            lambda p, lr: TITANAdaptive(
-                p, lr=lr, weight_decay=5e-6, beta1=0.85, eps=1e-6, ns_steps=4
+            lambda m, lr: TITANAdaptive(
+                m.parameters(),
+                lr=lr,
+                weight_decay=t_wd,
+                beta1=t_betas[0],
+                beta2=t_betas[1],
+                eps=t_eps,
+                ns_steps=t_ns,
+                conv_mode=conv_mode,
             ),
         ),
         (
             "- Newton-Schulz",
-            lambda p, lr: TITANAblation(
-                p,
+            lambda m, lr: TITAN(
+                m.parameters(),
                 lr=lr,
-                weight_decay=5e-6,
-                beta=0.85,
-                eps=1e-6,
-                ns_steps=4,
-                use_ns=False,
+                weight_decay=t_wd,
+                betas=t_betas,
+                eps=t_eps,
+                ns_steps=t_ns,
+                matrix_mode=False,
+                conv_mode=False,
             ),
         ),
         (
-            "- RMS/Polar Norm",
-            lambda p, lr: TITANAblation(
-                p,
+            "- Aspect Scale",
+            lambda m, lr: TITAN(
+                TITAN.build_param_groups(m, weight_decay=t_wd, conv_mode=conv_mode),
                 lr=lr,
-                weight_decay=5e-6,
-                beta=0.85,
-                eps=1e-6,
-                ns_steps=4,
-                use_rms_norm=False,
+                weight_decay=t_wd,
+                betas=t_betas,
+                eps=t_eps,
+                ns_steps=t_ns,
+                matrix_scale=False,
+                conv_mode=conv_mode,
             ),
         ),
         (
             "- Momentum",
-            lambda p, lr: TITANAblation(
-                p,
+            lambda m, lr: TITAN(
+                TITAN.build_param_groups(m, weight_decay=t_wd, conv_mode=conv_mode),
                 lr=lr,
-                weight_decay=5e-6,
-                beta=0.85,
-                eps=1e-6,
-                ns_steps=4,
-                use_momentum=False,
+                weight_decay=t_wd,
+                betas=(0.0, t_betas[1]),
+                eps=t_eps,
+                ns_steps=t_ns,
+                conv_mode=conv_mode,
             ),
         ),
-        ("Muon Baseline", lambda p, lr: MuonBaseline(p, lr=lr, weight_decay=1e-4)),
+        (
+            "Muon Baseline",
+            lambda m, lr: MuonBaseline(
+                m.parameters(),
+                lr=lr,
+                weight_decay=m_cfg.get("weight_decay", 1e-4),
+                beta=m_cfg.get("beta", 0.95),
+                ns_steps=m_cfg.get("ns_steps", 5),
+            ),
+        ),
     ]
     if args.quick:
         variants = [variants[0], variants[1], variants[5]]
 
     results = {"table4_fmnist": {}, "table4_cifar10": {}, "k_sweep": {}, "lr_sweep": {}}
-    if os.path.exists(out_json):
+    if args.resume and os.path.exists(out_json):
         try:
             with open(out_json, encoding="utf-8") as f:
                 loaded = json.load(f)
@@ -939,14 +887,16 @@ def main():
         for r in range(runs):
             torch.manual_seed(42 + r * 100)
             model = LeNet5(10).to(device)
+            v_lr = m_cfg.get("lr", 1e-3) if "Muon" in v_name else t_lr
             acc, sec = train_and_eval(
                 model,
-                opt_fn(model.parameters(), 1e-3 if "Muon" in v_name else 0.0005),
+                opt_fn(model, v_lr),
                 tr_l_fm,
                 te_l_fm,
                 epochs_fm,
                 device,
                 desc=f"FMNIST {v_name}",
+                scheduler_type=args.scheduler,
             )
             accs.append(acc)
             times.append(sec)
@@ -995,14 +945,16 @@ def main():
     for v_name, opt_fn in variants:
         torch.manual_seed(42)
         model = ResNet18CIFAR(10).to(device)
+        v_lr = m_cfg.get("lr", 1e-3) if "Muon" in v_name else t_lr
         acc, sec = train_and_eval(
             model,
-            opt_fn(model.parameters(), 1e-3 if "Muon" in v_name else 0.0005),
+            opt_fn(model, v_lr),
             tr_l_c10,
             te_l_c10,
             epochs_c10,
             device,
             desc=f"C10 {v_name}",
+            scheduler_type=args.scheduler,
         )
         results["table4_cifar10"][v_name] = {"acc": acc, "time_s": sec}
         print(
@@ -1018,15 +970,23 @@ def main():
         torch.manual_seed(42)
         model = ResNet18CIFAR(10).to(device)
         opt = TITAN(
-            model.parameters(),
-            lr=0.0005,
-            weight_decay=5e-6,
-            beta=0.85,
-            eps=1e-6,
+            TITAN.build_param_groups(model, weight_decay=t_wd, conv_mode=conv_mode),
+            lr=t_lr,
+            weight_decay=t_wd,
+            betas=t_betas,
+            eps=t_eps,
             ns_steps=k,
+            conv_mode=conv_mode,
         )
         acc, sec = train_and_eval(
-            model, opt, tr_l_c10, te_l_c10, epochs_c10, device, desc=f"K={k}"
+            model,
+            opt,
+            tr_l_c10,
+            te_l_c10,
+            epochs_c10,
+            device,
+            desc=f"K={k}",
+            scheduler_type=args.scheduler,
         )
         results["k_sweep"][str(k)] = {"acc": acc, "time_s": sec}
         print(f"[Fig 3a K={k}] Acc={acc:.2f}% | Time={sec:.2f}s", flush=True)
@@ -1034,7 +994,8 @@ def main():
             json.dump(results, f, indent=2)
 
     # 4. LR-sweep (Fig 3b)
-    lrs = [1e-5, 5e-5, 1e-4, 5e-4] if args.quick else [1e-5, 5e-5, 1e-4, 5e-4]
+    lrs = [1e-4, 3e-4, 1e-3, 3e-3]
+    results["lr_values"] = lrs
     sweep_opts = ["titan", "adamw"] if args.quick else ["titan", "muon", "adamw"]
     for opt_key in sweep_opts:
         results["lr_sweep"][opt_key] = []
@@ -1043,18 +1004,29 @@ def main():
             model = ResNet18CIFAR(10).to(device)
             if opt_key == "titan":
                 opt = TITAN(
-                    model.parameters(),
+                    TITAN.build_param_groups(
+                        model, weight_decay=t_wd, conv_mode=conv_mode
+                    ),
                     lr=lr_val,
-                    weight_decay=5e-6,
-                    beta=0.85,
-                    eps=1e-6,
-                    ns_steps=4,
+                    weight_decay=t_wd,
+                    betas=t_betas,
+                    eps=t_eps,
+                    ns_steps=t_ns,
+                    conv_mode=conv_mode,
                 )
             elif opt_key == "muon":
-                opt = MuonBaseline(model.parameters(), lr=lr_val, weight_decay=1e-4)
+                opt = MuonBaseline(
+                    model.parameters(),
+                    lr=lr_val,
+                    weight_decay=m_cfg.get("weight_decay", 1e-4),
+                    beta=m_cfg.get("beta", 0.95),
+                    ns_steps=m_cfg.get("ns_steps", 5),
+                )
             else:
                 opt = torch.optim.AdamW(
-                    model.parameters(), lr=lr_val, weight_decay=1e-4
+                    model.parameters(),
+                    lr=lr_val,
+                    weight_decay=a_cfg.get("weight_decay", 1e-4),
                 )
             acc, _ = train_and_eval(
                 model,
@@ -1064,6 +1036,7 @@ def main():
                 epochs_c10,
                 device,
                 desc=f"{opt_key} lr={lr_val}",
+                scheduler_type=args.scheduler,
             )
             results["lr_sweep"][opt_key].append(acc)
             print(

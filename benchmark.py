@@ -17,7 +17,7 @@ Core Capabilities:
       Exp 2: Fashion-MNIST with CNN-4 (Table II, Fig 2b)
       Exp 3: Component Ablations + K-Sweep + LR Sensitivity (Table IV, Fig 3a/b)
       Exp 4: ResNet-50 Pareto Compute-Accuracy Scaling (Table III, Fig 4a)
-      Exp 5: Cross-Architecture Generalization: WRN-28-10, ViT-B/16, WikiText-2 (Fig 4b)
+      Exp 5: Cross-Architecture Generalization: WRN-28-10, ViT-Small/4, WikiText-2 (Fig 4b, Fig 5)
   - Zero static or simulated variables:
       All curves, condition numbers, accuracy trajectories, and Pareto frontiers
       are read strictly from the real experimental outcomes stored in JSON logs.
@@ -55,11 +55,11 @@ def get_safe_device() -> torch.device:
 
 
 # ====================== UNIFIED FIGURE GENERATOR ============================
-def generate_all_ieee_tpami_figures(base_dir: str = "."):
+def generate_all_ieee_tpami_figures(base_dir: str = ".", require_logs: bool = False):
     """
     Reads strictly from real JSON logs generated across all 5 experiments
     and creates camera-ready 600 DPI PNG & vector PDF publication figures.
-    Dynamically renders all graphs regardless of subset or full execution.
+    When `require_logs=True`, fails if no experimental JSON logs exist.
     """
     fig_dir = os.path.join(base_dir, "titan_tpami_figures")
     os.makedirs(fig_dir, exist_ok=True)
@@ -82,6 +82,15 @@ def generate_all_ieee_tpami_figures(base_dir: str = "."):
     exp3_path = os.path.join(base_dir, "outputs_exp3", "table4_ablation_and_fig3_results.json")
     exp4_path = os.path.join(base_dir, "outputs_exp4", "table3_resnet50_pareto_results.json")
     exp5_path = os.path.join(base_dir, "outputs_exp5", "cross_arch_and_wikitext2_results.json")
+
+    if require_logs and not any(
+        os.path.exists(p)
+        for p in (exp1_path, exp2_path, exp3_path, exp4_path, exp5_path)
+    ):
+        raise FileNotFoundError(
+            "No measured experiment JSON logs found under outputs_exp*/. "
+            "Run `python benchmark.py --exp all` (or individual exp*.py scripts) first."
+        )
 
     def _safe_load(p: str) -> dict:
         if os.path.exists(p):
@@ -166,8 +175,8 @@ def generate_all_ieee_tpami_figures(base_dir: str = "."):
     fig2, (ax2_1, ax2_2) = plt.subplots(2, 1, figsize=(4.6, 5.5), dpi=600)
     fig2.subplots_adjust(hspace=0.42, left=0.14, right=0.96, top=0.93, bottom=0.10)
 
-    opt_colors = {"sgd": "#666666", "adam": "#7570B3", "adamw": "#009E73", "muon": "#D55E00", "titan": "#00468B", "lbfgs": "#E7298A"}
-    opt_styles = {"sgd": ":", "adam": "--", "adamw": "-.", "muon": "-", "titan": "-", "lbfgs": "-."}
+    opt_colors = {"sgd": "#666666", "adam": "#7570B3", "adamw": "#009E73", "muon": "#D55E00", "titan": "#00468B"}
+    opt_styles = {"sgd": ":", "adam": "--", "adamw": "-.", "muon": "-", "titan": "-"}
 
     # 2(a): CIFAR-10 convergence from Exp 1
     c10_curves = e1_data.get("acc_curves_seed42", e1_data.get("test_acc_curves", {}))
@@ -351,17 +360,18 @@ def generate_all_ieee_tpami_figures(base_dir: str = "."):
         for k in ["adamw", "muon", "titan"]
         if "wrn28_10_fmnist" in e5_data and isinstance(e5_data["wrn28_10_fmnist"], dict) and k in e5_data["wrn28_10_fmnist"] and e5_data["wrn28_10_fmnist"][k] is not None
     }
+    vit_section = e5_data.get("vit_cifar10", e5_data.get("vit_b16_cifar10", {}))
     vit_dict = {
-        k: float(e5_data["vit_b16_cifar10"][k])
+        k: float(vit_section[k])
         for k in ["adamw", "muon", "titan"]
-        if "vit_b16_cifar10" in e5_data and isinstance(e5_data["vit_b16_cifar10"], dict) and k in e5_data["vit_b16_cifar10"] and e5_data["vit_b16_cifar10"][k] is not None
+        if isinstance(vit_section, dict) and k in vit_section and vit_section[k] is not None
     }
 
     candidate_benchmarks = [
         ("ResNet-18\n(C-10)", r18_dict),
         ("ResNet-50\n(C-10)", r50_dict),
         ("WRN-28-10\n(FMNIST)", wrn_dict),
-        ("ViT-B/16\n(C-10)", vit_dict),
+        ("ViT-Small/4\n(C-10)", vit_dict),
     ]
     active_benchmarks = [(name, d) for name, d in candidate_benchmarks if len(d) > 0]
 
@@ -658,8 +668,8 @@ def main():
     print("=" * 80)
 
     if args.plot_only:
-        print("[Plot Mode] Generating all 4 IEEE TPAMI figures from experimental JSON logs...")
-        figs = generate_all_ieee_tpami_figures(".")
+        print("[Plot Mode] Generating IEEE TPAMI figures from experimental JSON logs...")
+        figs = generate_all_ieee_tpami_figures(".", require_logs=True)
         for f in figs:
             print(f"  -> Generated: {f} ({os.path.getsize(f)} bytes)")
         return
