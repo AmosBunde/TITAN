@@ -21,12 +21,13 @@ baseline pattern (`pytorch_nadamw_full_budget.py`) in
 from __future__ import annotations
 
 import inspect
+import math
 from pathlib import Path
 import sys
 from typing import Any, Dict, Iterator, List, Optional, Tuple
 
 import torch
-from torch.optim.lr_scheduler import CosineAnnealingLR, LinearLR, SequentialLR
+from torch.optim.lr_scheduler import LambdaLR
 
 try:
     import torch.distributed.nn as dist_nn
@@ -58,9 +59,11 @@ except ImportError:  # Allows standalone unit testing without algoperf installed
     spec = _SpecFallback()
     USE_PYTORCH_DDP = False
 
+_SUBMISSION_DIR = str(Path(__file__).resolve().parent)
 _REPO_ROOT = str(Path(__file__).resolve().parent.parent)
-if _REPO_ROOT not in sys.path:
-    sys.path.insert(0, _REPO_ROOT)
+for _path in (_REPO_ROOT, _SUBMISSION_DIR):
+    if _path not in sys.path:
+        sys.path.insert(0, _path)
 
 from titan_optimizer import TITAN  # noqa: E402
 
@@ -81,12 +84,46 @@ _BATCH_SIZES: Dict[str, int] = {
     "mnist": 16,
 }
 
+_WORKLOAD_SIG_CACHE: Dict[Tuple[int, int, int], Tuple[bool, bool, bool]] = {}
+
+
+def _get_workload_call_flags(workload: spec.Workload) -> Tuple[bool, bool, bool]:
+    """Cache (model_accepts_dropout, loss_accepts_mask, loss_accepts_smoothing)."""
+    model_fn = getattr(workload, "model_fn", None)
+    loss_fn = getattr(workload, "loss_fn", None)
+    key = (id(type(workload)), id(model_fn), id(loss_fn))
+    cached = _WORKLOAD_SIG_CACHE.get(key)
+    if cached is not None:
+        return cached
+
+    has_dropout = True
+    try:
+        sig = inspect.signature(model_fn)
+        has_dropout = "dropout_rate" in sig.parameters or any(
+            p.kind == inspect.Parameter.VAR_KEYWORD for p in sig.parameters.values()
+        )
+    except (TypeError, ValueError):
+        has_dropout = True
+
+    has_mask = True
+    has_smoothing = True
+    try:
+        loss_sig = inspect.signature(loss_fn)
+        has_mask = "mask_batch" in loss_sig.parameters
+        has_smoothing = "label_smoothing" in loss_sig.parameters
+    except (TypeError, ValueError):
+        pass
+
+    result = (has_dropout, has_mask, has_smoothing)
+    _WORKLOAD_SIG_CACHE[key] = result
+    return result
+
 
 def get_batch_size(workload_name: str) -> int:
     """Return global training batch size for the given AlgoPerf workload."""
     if workload_name in _BATCH_SIZES:
         return _BATCH_SIZES[workload_name]
-    for prefix, bsz in _BATCH_SIZES.items():
+    for prefix, bsz in sorted(_BATCH_SIZES.items(), key=lambda kv: -len(kv[0])):
         if workload_name.startswith(prefix):
             return bsz
     raise ValueError(f"Unsupported workload name: {workload_name}.")
@@ -100,15 +137,41 @@ def _build_warmup_cosine_scheduler(
     total_steps = max(1, int(step_hint))
     warmup_steps = min(total_steps - 1, max(0, int(warmup_factor * total_steps)))
     cosine_steps = max(1, total_steps - warmup_steps)
-    cosine_decay = CosineAnnealingLR(optimizer, T_max=cosine_steps)
-    if warmup_steps <= 0:
-        return cosine_decay
-    warmup = LinearLR(
-        optimizer, start_factor=1e-10, end_factor=1.0, total_iters=warmup_steps
-    )
-    return SequentialLR(
-        optimizer, schedulers=[warmup, cosine_decay], milestones=[warmup_steps]
-    )
+
+    def _lr_multiplier(step: int) -> float:
+        if warmup_steps > 0 and step < warmup_steps:
+            progress = float(step) / float(warmup_steps)
+            return 1e-10 + (1.0 - 1e-10) * progress
+        cosine_pos = min(cosine_steps, max(0, step - warmup_steps))
+        return 0.5 * (1.0 + math.cos(math.pi * float(cosine_pos) / float(cosine_steps)))
+
+    return LambdaLR(optimizer, lr_lambda=_lr_multiplier)
+
+
+def _find_workload_output_params(
+    workload: spec.Workload,
+    model_params: spec.ParameterContainer,
+) -> List[torch.Tensor]:
+    """Identify workload-declared output parameters across DDP/torch.compile wrappers."""
+    checker = getattr(workload, "is_output_params", None)
+    if not callable(checker) or not hasattr(model_params, "named_parameters"):
+        return []
+    excluded: List[torch.Tensor] = []
+    for param_name, param in model_params.named_parameters():
+        clean_name = param_name
+        changed = True
+        while changed:
+            changed = False
+            for prefix in ("_orig_mod.", "module."):
+                if clean_name.startswith(prefix):
+                    clean_name = clean_name[len(prefix):]
+                    changed = True
+        try:
+            if checker(param_name) or checker(clean_name):
+                excluded.append(param)
+        except (TypeError, KeyError, ValueError):
+            continue
+    return excluded
 
 
 def init_optimizer_state(
@@ -140,6 +203,37 @@ def init_optimizer_state(
         exclude_embeddings=True,
         exclude_heads=True,
     )
+    output_params = _find_workload_output_params(workload, model_params)
+    output_ids = {id(p) for p in output_params}
+    if output_ids:
+        reclassified: List[torch.Tensor] = []
+        for grp in param_groups:
+            if grp.get("matrix_mode", False):
+                kept = []
+                for p in grp["params"]:
+                    if id(p) in output_ids:
+                        reclassified.append(p)
+                    else:
+                        kept.append(p)
+                grp["params"] = kept
+        param_groups = [grp for grp in param_groups if grp["params"]]
+        if reclassified:
+            adaptive_grp = next(
+                (grp for grp in param_groups if not grp.get("matrix_mode", True)),
+                None,
+            )
+            if adaptive_grp is not None:
+                adaptive_grp["params"].extend(reclassified)
+            else:
+                param_groups.append(
+                    {
+                        "params": reclassified,
+                        "weight_decay": weight_decay,
+                        "matrix_mode": False,
+                        "conv_mode": False,
+                    }
+                )
+
     optimizer = TITAN(
         param_groups,
         lr=lr,
@@ -151,6 +245,7 @@ def init_optimizer_state(
         conv_mode=conv_mode,
         matrix_scale=True,
         max_grad_norm=grad_clip,
+        exclude_matrix_params=output_params,
     )
     scheduler = _build_warmup_cosine_scheduler(
         optimizer,
@@ -185,6 +280,8 @@ def update_params(
     current_model.train()
     optimizer_state["optimizer"].zero_grad(set_to_none=True)
 
+    has_dropout, has_mask, has_smoothing = _get_workload_call_flags(workload)
+
     model_fn_kwargs: Dict[str, Any] = {
         "params": current_model,
         "augmented_and_preprocessed_input_batch": batch,
@@ -193,16 +290,8 @@ def update_params(
         "rng": rng,
         "update_batch_norm": True,
     }
-    if hasattr(hyperparameters, "dropout_rate"):
-        try:
-            sig = inspect.signature(workload.model_fn)
-            if "dropout_rate" in sig.parameters or any(
-                p.kind == inspect.Parameter.VAR_KEYWORD
-                for p in sig.parameters.values()
-            ):
-                model_fn_kwargs["dropout_rate"] = hyperparameters.dropout_rate
-        except (TypeError, ValueError):
-            model_fn_kwargs["dropout_rate"] = hyperparameters.dropout_rate
+    if has_dropout and hasattr(hyperparameters, "dropout_rate"):
+        model_fn_kwargs["dropout_rate"] = hyperparameters.dropout_rate
 
     logits_batch, new_model_state = workload.model_fn(**model_fn_kwargs)
 
@@ -210,16 +299,9 @@ def update_params(
         "label_batch": batch["targets"],
         "logits_batch": logits_batch,
     }
-    try:
-        loss_sig = inspect.signature(workload.loss_fn)
-        if "mask_batch" in loss_sig.parameters:
-            loss_kwargs["mask_batch"] = batch.get("weights")
-        if "label_smoothing" in loss_sig.parameters:
-            loss_kwargs["label_smoothing"] = getattr(
-                hyperparameters, "label_smoothing", 0.0
-            )
-    except (TypeError, ValueError):
+    if has_mask:
         loss_kwargs["mask_batch"] = batch.get("weights")
+    if has_smoothing:
         loss_kwargs["label_smoothing"] = getattr(hyperparameters, "label_smoothing", 0.0)
 
     loss_dict = workload.loss_fn(**loss_kwargs)
