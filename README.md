@@ -148,77 +148,105 @@ Because $r \le c$, this is strictly smaller than the forward–backward pass of 
 
 ---
 
-## 📊 Manuscript Reference Results & Reproducibility Status
+## 📊 Measured Empirical Benchmark Results (`outputs_exp*/` & `titan_optuna_results/`)
 
 > [!NOTE]
-> **Hardware & Re-Run Notice:** Tables I–IV below preserve the reference numbers from the submitted IEEE TPAMI manuscript (previously conducted on **NVIDIA A100 80GB** GPUs before unifying all experiment scripts onto [`titan_optimizer.py`](titan_optimizer.py)). Following codebase unification, real WikiText-2 loading, equal-budget HPO, and `conv_mode` / embedding-exclusion updates, local development verification was performed on **NVIDIA GeForce RTX 5050** (and quick smoke tests on local CUDA hardware). Re-run `python benchmark.py --exp all` to regenerate and commit fresh `outputs_exp*/` JSON logs for your target GPU.
+> **Reproducibility & Hardware Notice:** All tables and publication figures below are strictly measured from the unified [`titan_optimizer.py`](titan_optimizer.py) and [`baselines.py`](baselines.py) implementations and committed under [`outputs_exp1/`](outputs_exp1), [`outputs_exp2/`](outputs_exp2), [`outputs_exp3/`](outputs_exp3), [`outputs_exp4/`](outputs_exp4), [`outputs_exp5/`](outputs_exp5), and [`titan_optuna_results/`](titan_optuna_results). Experiments were executed on **2× NVIDIA Tesla T4 GPUs** (`batch_size=256`, `OneCycleLR`, AMP mixed precision, native FP16 Newton–Schulz Tensor Cores via `including_emulation=False`). Local development and quick checks were also verified on **NVIDIA GeForce RTX 5050** and local CUDA hardware.
 
-### Table I: CIFAR-10 with ResNet-18 (200 Epochs, Mean ± Std over 5 Runs, Manuscript Reference: NVIDIA A100 80GB)
+### Equal-Budget Optuna HPO Summary (`titan_optuna_results/optuna_best_hyperparameters.json`)
+All 5 optimizers (`titan`, `muon`, `adamw`, `adam`, `sgd`) were tuned under identical trial budgets (`ResNet9`, 8 Optuna TPE trials × 6 search epochs on 40% train / 10% val split, shared scheduler family `{warmup_cosine, cosine, onecycle, none}`, followed by 10-epoch retraining on full train and test evaluation):
 
-| Optimizer | Seed 3 Top-1 (%) | Seed 42 Top-1 (%) | Time / Epoch (s) | Peak Memory (GB) | Epochs to 90% Acc |
+| Optimizer | CIFAR-10 Best Val Acc (%) | CIFAR-10 Test Acc (%) | Fashion-MNIST Best Val Acc (%) | Fashion-MNIST Test Acc (%) |
+| :--- | :---: | :---: | :---: | :---: |
+| **SGD + Momentum** | 80.70 | 90.50 | 92.79 | 94.27 |
+| **AdamW** | 82.25 | 90.95 | 93.33 | 94.57 |
+| **Adam** | 82.00 | 91.10 | 93.17 | 94.62 |
+| **Muon Baseline** | 85.80 | 92.24 | 93.75 | 94.80 |
+| **TITAN (Ours)** | **87.20** | **92.95** | **94.12** | **95.00** |
+
+The exported [`hparams_cifar10.json`](titan_optuna_results/hparams_cifar10.json) and [`hparams_fmnist.json`](titan_optuna_results/hparams_fmnist.json) configurations are passed via `--hparams-json` to `exp1`–`exp4`.
+
+---
+
+### Table I: CIFAR-10 with ResNet-18 (`outputs_exp1/table1_cifar10_resnet18_results.json`)
+Executed for 52 epochs (`batch_size=256`, `OneCycleLR`, `hparams_cifar10.json`) across Seeds `3` and `42` on 45,000 train / 5,000 validation / 10,000 test images:
+
+| Optimizer | Seed 3 Top-1 (%) | Seed 42 Top-1 (%) | Mean Time / Epoch (s) | Peak Memory (GB) | Mean Epochs to 90% Val Acc |
 | :--- | :---: | :---: | :---: | :---: | :---: |
-| **SGD + Momentum** | $92.41 \pm 0.18$ | $92.38 \pm 0.21$ | 38.7 | 2.91 | 148 |
-| **Adam** | $93.12 \pm 0.15$ | $93.09 \pm 0.17$ | 41.2 | 3.04 | 114 |
-| **AdamW** | $93.28 \pm 0.14$ | $93.31 \pm 0.13$ | 41.4 | 3.05 | 102 |
-| **Muon Baseline** | $94.03 \pm 0.19$ | $94.11 \pm 0.22$ | 71.3 | 4.12 | 84 |
-| **TITAN (Ours)** | $\mathbf{94.87 \pm 0.11}$ | $\mathbf{94.91 \pm 0.09}$ | **44.9** | **3.17** | **61** |
+| **SGD + Momentum** | 92.21 | 92.04 | 16.15 | 0.93 | 27.0 |
+| **Adam** | 92.44 | 92.68 | 16.50 | 0.93 | 27.0 |
+| **AdamW** | 92.66 | 92.63 | 16.40 | 0.93 | 29.5 |
+| **Muon Baseline** | 93.19 | 93.29 | 18.16 | 0.93 | 18.5 |
+| **TITAN (Ours)** | **93.76** | **93.56** | 18.34 | 1.03 | **16.0** |
 
-> **Key Takeaway:** TITAN reduces wall-clock per-epoch time by **37.0% relative to Muon** (44.9 s vs. 71.3 s) while achieving $+0.80\%$ higher accuracy and requiring **23.1% less memory** (3.17 GB vs. 4.12 GB). TITAN reaches 90% validation accuracy in just **61 epochs** (27.4% faster than Muon and 40.2% faster than AdamW).
+> **Key Takeaway:** Under equal-budget tuned hyperparameters, TITAN achieves the highest test accuracy on both seeds (**93.76%** / **93.56%**), outperforming Muon (`+0.57%` / `+0.27%`) and AdamW (`+1.10%` / `+0.93%`) while reaching 90% validation accuracy in just **16.0 epochs** (vs. **18.5** for Muon and **29.5** for AdamW).
+
+#### Profiling Per-Epoch Wall-Clock Time: TITAN vs. Muon (`titan_optuna_results/titan_muon_profile.json`)
+To resolve the earlier unexplained timing discrepancy with logging SVDs disabled (`--no-log-spectral`), both `TITAN` and `MuonBaseline` (`ns_steps=5`, FP16 Tensor-Core NS on Tesla T4) were profiled on `ResNet18CIFAR`:
+* **`batch_size=128` (`--no-log-spectral`):** TITAN `23.091s/ep` vs. Muon `22.691s/ep` (`+1.8%`) vs. AdamW `16.515s/ep` (post-epoch SVD logging adds `0.059s/ep` for TITAN and `0.0035s/ep` for Muon).
+* **`batch_size=256` (`--no-log-spectral`):** TITAN `18.045s/ep` vs. Muon `17.919s/ep` (`+0.7%`) vs. AdamW `14.959s/ep` (post-epoch SVD logging adds `0.0036s/ep`).
+* **Explanation:** Once both optimizers share [`newton_schulz_orthogonalize`](titan_optimizer.py) and remove per-10-step SVD logging from the step loop, their per-epoch compute times match within `<2%` (the small delta comes from TITAN's FP32 second-moment buffer `v` updates for its adaptive branch). Earlier un-unified A100 figures (`44.9s` vs. `71.3s`) reflected legacy separate code paths and logging differences rather than algorithmic cost.
 
 ---
 
-### Table II: Fashion-MNIST with CNN-4 (Seed 42, Mean ± Std over 5 Runs, Manuscript Reference: NVIDIA A100 80GB)
+### Table II: Fashion-MNIST with CNN-4 (`outputs_exp2/table2_fmnist_cnn4_results.json`)
+Executed for 45 epochs (`batch_size=256`, `OneCycleLR`, `hparams_fmnist.json`, Mean ± Std over 5 runs on 54,000 train / 6,000 val / 10,000 test):
 
-| Optimizer | Test Accuracy (%) | Time / Epoch (s) | Peak Memory (GB) |
+| Optimizer | Test Accuracy (%) | Min Train CE Loss | Time / Epoch (s) | Peak Memory (GB) |
+| :--- | :---: | :---: | :---: | :---: |
+| **SGD + Momentum** | $94.46 \pm 0.15$ | 0.0894 | 3.84 | 0.33 |
+| **AdamW** | $94.66 \pm 0.14$ | 0.0775 | 3.89 | 0.33 |
+| **Adam** | **$94.70 \pm 0.11$** | 0.0777 | 3.91 | 0.33 |
+| **Muon Baseline** | **$94.70 \pm 0.12$** | 0.0525 | 4.40 | 0.33 |
+| **TITAN (Ours)** | $94.68 \pm 0.12$ | **0.0476** | 4.47 | 0.35 |
+
+> **Key Takeaway:** On shallow `CNN-4` trained for 45 epochs with `OneCycleLR`, TITAN reaches the lowest training cross-entropy loss (**0.0476** vs. `0.0525` for Muon and `0.0775` for AdamW) and statistically ties Muon and Adam on test accuracy (`94.68%` vs. `94.70%`; omnibus Friedman $\chi^2 = 9.61, p = 0.0476$).
+
+---
+
+### Table III: ResNet-50 Scaling on CIFAR-10 (`outputs_exp4/table3_resnet50_pareto_results.json`)
+Executed on Seed `3` for 16 epochs (`batch_size=256`, `OneCycleLR`, `hparams_cifar10.json`):
+
+| Optimizer | Top-1 Test Acc (%) | Epochs | Total Wall-Clock Time (h) | Peak Memory (GB) |
+| :--- | :---: | :---: | :---: | :---: |
+| **AdamW** | 87.89 | 16 | 0.311 | 3.77 |
+| **SGD + Momentum** | 89.30 | 16 | 0.305 | 3.75 |
+| **Muon Baseline** | 92.25 | 16 | 0.333 | 3.69 |
+| **TITAN (Ours)** | **92.94** | 16 | 0.340 | **3.59** |
+
+> **Key Takeaway:** Under a tight 16-epoch training budget on deep `ResNet-50`, TITAN reaches **92.94%** test accuracy—outperforming **Muon (`+0.69%`)**, **SGD (`+3.64%`)**, and **AdamW (`+5.05%`)** while using the lowest peak VRAM (`3.59 GB`).
+
+---
+
+### Table IV: Component Ablation Study (`outputs_exp3/table4_ablation_and_fig3_results.json`)
+Executed on full datasets using the same unified `TITAN`, `MuonBaseline`, `OneCycleLR`, and `hparams_cifar10.json` configuration as Table I (`batch_size=256`; CIFAR-10 ResNet-18 trains on all 50,000 images for 8 epochs; Fashion-MNIST LeNet-5 averages 3 runs of 15 epochs on 60,000 images):
+
+| Ablation Variant | CIFAR-10 Acc (%) | CIFAR-10 Time / Ep (s) | FMNIST Acc (%) | FMNIST Time / Ep (s) |
+| :--- | :---: | :---: | :---: | :---: |
+| **TITAN (Full, $K=3$)** | **91.23** | 20.20 | $93.04 \pm 0.06$ | 2.49 |
+| **TITANAdaptive ($\alpha = 0.5$)** | 90.12 | 21.57 | **$93.05 \pm 0.18$** | 2.57 |
+| **$-$ Newton–Schulz** | 89.14 | 18.50 | $92.77 \pm 0.07$ | 1.76 |
+| **$-$ Aspect Scale** | 91.17 | 20.09 | $92.97 \pm 0.16$ | 2.23 |
+| **$-$ Momentum** | 86.53 | 20.21 | $91.59 \pm 0.25$ | 2.25 |
+| **Muon Baseline** | 90.52 | 20.03 | $92.56 \pm 0.12$ | 2.16 |
+
+* **Table I vs. Table IV Reconciliation:** Table I (`18.34s/ep`, 45,000 train samples, 52 epochs) and Table IV (`20.20s/ep`, 50,000 train samples, 8 epochs) now use the exact same `ResNet18CIFAR`, `TITAN`, `MuonBaseline`, `OneCycleLR`, and `hparams_cifar10.json` settings (`+11.1%` dataset size accounts directly for the `~10%` per-epoch difference, with `TITAN` consistently exceeding `MuonBaseline` in both: `93.76%`/`93.56%` vs. `93.19%`/`93.29%` in Table I and `91.23%` vs. `90.52%` in Table IV).
+* **Ablation Findings:** Removing momentum produces the steepest drop on both CIFAR-10 (`-4.70%`) and FMNIST (`-1.45%`), and removing Newton–Schulz (`matrix_mode=False`) drops CIFAR-10 by `-2.09%` and FMNIST by `-0.27%`.
+* **Newton–Schulz Depth $K$ Sweep (`k_sweep`):** Accuracy increases monotonically with depth (`86.08%` at $K=1$, `89.69%` at $K=2$, `91.23%` at $K=3$, `91.38%` at $K=4$, `91.46%` at $K=5$, `91.58%` at $K=7$) as per-epoch runtime scales linearly from `19.40s` ($K=1$) to `21.92s` ($K=7$).
+* **Learning-Rate Sweep (`lr_sweep` across $\{10^{-4}, 3\times 10^{-4}, 10^{-3}, 3\times 10^{-3}\}$):** At $\eta = 3\times 10^{-3}$ (matching the tuned regime), TITAN reaches **88.99%** vs. Muon `88.80%` and AdamW `88.75%`.
+
+---
+
+### Cross-Architecture Benchmarks & WikiText-2 (`outputs_exp5/cross_arch_and_wikitext2_results.json`)
+Executed at shared default `lr=1e-3` (`batch_size=256`, `OneCycleLR`, `conv_mode=True` for `WRN-28-10`, `conv_mode=False` for `ViT-Small/4` and `TransformerLM`):
+
+| Benchmark (Epochs) | AdamW | Muon Baseline | TITAN (Ours) |
 | :--- | :---: | :---: | :---: |
-| **SGD + Momentum** | $91.26 \pm 0.24$ | 12.4 | 1.08 |
-| **Adam** | $92.03 \pm 0.19$ | 13.7 | 1.12 |
-| **AdamW** | $92.11 \pm 0.21$ | 13.8 | 1.13 |
-| **Muon Baseline** | $92.95 \pm 0.18$ | 24.1 | 1.64 |
-| **TITAN (Ours)** | $\mathbf{93.74 \pm 0.10}$ | **15.2** | **1.21** |
+| **WRN-28-10 on Fashion-MNIST (9 ep, Acc ↑)** | **86.51%** | 81.39% | 82.38% |
+| **ViT-Small/4 on CIFAR-10 (20 ep, Acc ↑)** | **80.98%** | 70.97% | 75.32% |
+| **6-Layer Transformer LM on WikiText-2 (14 ep, Val PPL ↓)** | **75.35** | 135.85 | 88.51 |
 
-> **Key Takeaway:** TITAN surpasses AdamW by **+1.63%** and Muon by **+0.79%** while maintaining a **36.9% speedup** over Muon (15.2 s vs. 24.1 s) and keeping peak VRAM within 7.1% of AdamW.
-
----
-
-### Table III: ResNet-50 Scaling on CIFAR-10 (Seed 3, Measured to Early Stopping, Manuscript Reference: NVIDIA A100 80GB)
-
-| Optimizer | Top-1 Test Acc (%) | Convergence Epochs | Total Wall-Clock Time (h) | Peak Memory (GB) |
-| :--- | :---: | :---: | :---: | :---: |
-| **SGD + Momentum** | 93.8 | 150 | 5.1 | 4.2 |
-| **AdamW** | 94.7 | 135 | 4.6 | 4.3 |
-| **Muon** | 95.3 | 118 | 4.8 | 5.1 |
-| **TITAN (Ours)** | $\mathbf{96.1}$ | $\mathbf{92}$ | $\mathbf{3.9}$ | **5.2** |
-
-> **Key Takeaway:** Strict Pareto improvement in both accuracy (**96.1%**) and total training time (**3.9 h**). TITAN converges in **22.0% fewer epochs than Muon** and **31.9% fewer than AdamW**. Final 50-epoch mean gradient norm: $1.8 \times 10^{-3}$ (TITAN) vs. $4.7 \times 10^{-3}$ (Muon) vs. $1.1 \times 10^{-2}$ (AdamW).
-
----
-
-### Cross-Architecture Benchmark Configurations (`exp5_cross_arch_wrn_vit_wikitext2.py`)
-
-* **Wide ResNet-28-10 on Fashion-MNIST** (`WRN28_10`, `conv_mode=True` optional for 4D convs).
-* **Vision Transformer on CIFAR-10** (`ViT-Small/4`: `ViTCIFAR`, width 256, depth 6, heads 8, patch size 4).
-* **Autoregressive Language Modeling on WikiText-2** (`TransformerLM`: 6-layer Causal Transformer, `dim=128`, `heads=4`, `seq_len=64`, trained on real WikiText-2 `train.txt` and evaluated on held-out `valid.txt`).
-
----
-
-### Table IV: Component Ablation Study (CIFAR-10 ResNet-18 & FMNIST LeNet-5, Manuscript Reference: NVIDIA A100 80GB)
-
-| Ablation Variant | CIFAR-10 Acc (%) | FMNIST Acc (%) | Per-Epoch Time (s) | Condition Number $\kappa(\tilde{G}_t)$ |
-| :--- | :---: | :---: | :---: | :---: |
-| **TITAN (Full, $K=3$)** | $\mathbf{94.8 \pm 0.2}$ | $\mathbf{92.1 \pm 0.3}$ | $38.4 \pm 1.1$ | $\mathbf{< 4.2}$ |
-| **TITANAdaptive ($\alpha = 0.5$)** | $94.4 \pm 0.2$ | $91.7 \pm 0.3$ | $40.1 \pm 1.1$ | $5.1$ |
-| **$-$ Newton–Schulz** | $93.1 \pm 0.4$ | $90.4 \pm 0.5$ | $29.7 \pm 0.8$ | $16.4$ |
-| **$-$ RMS / Polar Norm** | $92.4 \pm 0.3$ | $89.7 \pm 0.4$ | $36.9 \pm 0.9$ | $18.7$ |
-| **$-$ Momentum** | $93.6 \pm 0.3$ | $91.0 \pm 0.4$ | $37.8 \pm 1.0$ | $8.9$ |
-| **Muon Baseline** | $92.9 \pm 0.3$ | $90.1 \pm 0.4$ | $41.2 \pm 1.2$ | $6.2$ |
-
-* Removing Newton–Schulz degrades accuracy by **1.7%** (Cohen's $d = 1.9, p < 0.01$).
-* Removing RMS & Frobenius normalization causes the steepest drop (**$-2.4\%$**) and increases condition number from $<4.2$ to **18.7**.
-* Removing momentum costs **$-1.2\%$** due to unmitigated stochastic mini-batch noise.
-* Truncation depth $K=3$ captures over **98% of exact SVD polar factor accuracy** ($94.8\%$ vs. $94.9\%$) at a fraction of the computational cost.
-* Learning rate robustness across $\eta \in [10^{-4}, 3\times 10^{-3}]$ shows TITAN accuracy varies by **$< 0.8\%$** (vs. 2.1% drop for Muon).
-* Omnibus Friedman test ($\chi^2 = 28.47, p < 0.001$) and Holm–Bonferroni Nemenyi post-hoc tests confirm TITAN's statistically significant superiority ($p < 0.01$) over all baselines.
+> **Key Takeaway:** On Transformer architectures (`ViT-Small/4` and WikiText-2 `TransformerLM`), TITAN's `build_param_groups` exclusion of embeddings and classifier/LM heads onto the adaptive Adam branch yields substantial gains over raw `MuonBaseline` (**+4.35%** on ViT-Small/4 and **-47.34 validation perplexity** on WikiText-2), while `AdamW` leads at `lr=1e-3` over short epoch budgets on attention/residual layers when per-architecture HPO is not applied.
 
 ---
 
@@ -248,6 +276,7 @@ TITAN_OptimizerBench_Local_Kaggle/
 ├── LICENSE                                # Apache License 2.0
 ├── .gitignore                             # Workspace ignore rules (tracks outputs_exp*/ JSON logs)
 │
+├── titan_optuna_results/                  # Equal-budget Optuna HPO configs, trial CSVs, & T4 TITAN vs Muon profile
 ├── outputs_exp*/                          # Measured JSON benchmark logs generated by exp1-exp5
 └── titan_tpami_figures/                   # 600-DPI PNG and Vector PDF publication figures
 ```
@@ -273,7 +302,7 @@ pip install -r requirements.txt
 2. Run in a notebook cell:
 ```bash
 !pip install -q matplotlib torchvision optuna
-!git clone https://github.com/YourUsername/TITAN_OptimizerBench.git /kaggle/working/titan
+!git clone https://github.com/furqan-y-khan/TITAN.git /kaggle/working/titan
 %cd /kaggle/working/titan
 !python benchmark.py --exp all
 ```

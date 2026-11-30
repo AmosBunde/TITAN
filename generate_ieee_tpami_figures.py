@@ -308,7 +308,8 @@ def make_figure_3(out_dir: Path, log_dir: Path = Path(".")):
     ax2.set_ylabel("Top-1 Test Accuracy (%)")
     ax2.set_xticks(x_idx)
     ax2.set_xticklabels(lr_labels)
-    ax2.legend(loc="lower left", framealpha=0.92, fontsize=7.8)
+    ax2.set_ylim(0.0, 106.0)
+    ax2.legend(loc="upper left", ncol=min(3, n_opts), framealpha=0.92, fontsize=7.8)
 
     fig.tight_layout()
     save_publication_figure(fig, out_dir / "fig3_ablation_sensitivity")
@@ -347,21 +348,27 @@ def make_figure_4(out_dir: Path, log_dir: Path = Path(".")):
     for hrs, acc, mem, col, name in points:
         ax1.scatter(hrs, acc, s=mem * 65.0, color=col, edgecolors="#111111", linewidth=1.3, zorder=5)
         ax1.annotate(
-            f"{name}\n({acc:.2f}%, {hrs:.2f}h)",
+            f"{name} ({acc:.2f}%, {hrs:.2f}h)",
             xy=(hrs, acc),
-            xytext=(hrs, acc - 0.25),
-            fontsize=8.0,
+            xytext=(0, -18 if acc < 90.0 else 12),
+            textcoords="offset points",
+            ha="center",
+            fontsize=7.8,
             fontweight="bold",
             color=col,
-            bbox={"boxstyle": "round,pad=0.2", "fc": "#FFFFFF", "ec": col, "lw": 0.7, "alpha": 0.9},
+            bbox={"boxstyle": "round,pad=0.2", "fc": "#FFFFFF", "ec": col, "lw": 0.7, "alpha": 0.92},
         )
 
+    hrs_vals = [p[0] for p in points]
+    acc_vals = [p[1] for p in points]
     ax1.set_title(r"(a) Compute–Accuracy Pareto Frontier on ResNet-50", pad=8)
     ax1.set_xlabel("Total Training Time (Hours)")
     ax1.set_ylabel("Top-1 Test Accuracy (%)")
-    ax1.invert_xaxis()
+    x_pad = max(0.005, (max(hrs_vals) - min(hrs_vals)) * 0.18)
+    ax1.set_xlim(max(hrs_vals) + x_pad, min(hrs_vals) - x_pad)
+    ax1.set_ylim(min(acc_vals) - 1.1, max(acc_vals) + 0.9)
     ax1.scatter([], [], s=4.2 * 65.0, color="#AAAAAA", edgecolors="#222222", label="Bubble size = Peak GPU Memory (GB)")
-    ax1.legend(loc="lower right", framealpha=0.92, fontsize=8.0)
+    ax1.legend(loc="lower left", framealpha=0.92, fontsize=8.0)
 
     table1_data = e1.get("table1", {})
     r18_dict = {}
@@ -430,8 +437,8 @@ def make_figure_4(out_dir: Path, log_dir: Path = Path(".")):
     ax2.set_xticks(x_arch)
     ax2.set_xticklabels(arch_names, fontsize=8.8)
     if all_accs:
-        ax2.set_ylim(max(0.0, min(all_accs) - 5.0), 100.0)
-    ax2.legend(loc="lower right", framealpha=0.92, fontsize=8.0)
+        ax2.set_ylim(max(0.0, min(all_accs) - 5.0), 104.0)
+    ax2.legend(loc="upper right", framealpha=0.92, fontsize=8.0)
 
     fig.tight_layout()
     save_publication_figure(fig, out_dir / "fig4_pareto_architectures")
@@ -492,6 +499,9 @@ def make_figure_5(out_dir: Path, log_dir: Path = Path(".")):
     ax2.set_ylabel("Wall-Clock Time / Epoch (s)")
     ax2.set_xticks(x)
     ax2.set_xticklabels([v.replace(" ", "\n") for v in variants], fontsize=8.0)
+    valid_times = [t for t in cifar_time + fmnist_time if not np.isnan(t)]
+    if valid_times:
+        ax2.set_ylim(0.0, max(valid_times) * 1.24)
     ax2.legend(loc="upper right", framealpha=0.92, fontsize=8.0)
 
     fig.tight_layout()
@@ -527,13 +537,16 @@ def make_figure_6(out_dir: Path, log_dir: Path = Path(".")):
 
     ax.set_title("WikiText-2 Causal Transformer Validation Perplexity", pad=8)
     ax.set_xlabel("Training Epoch")
-    ax.set_ylabel("Validation Perplexity")
+    ax.set_ylabel("Validation Perplexity (Log Scale)")
+    ax.set_yscale("log")
+    ax.yaxis.set_major_formatter(mticker.ScalarFormatter())
     ax.legend(loc="upper right", framealpha=0.92, fontsize=8.5)
     fig.tight_layout()
     save_publication_figure(fig, out_dir / "fig6_wikitext2_perplexity")
 
 
 def generate_all_tpami_figures(output_dir: Path, log_dir: Path = Path(".")):
+    output_dir.mkdir(parents=True, exist_ok=True)
     print(f"\n{'=' * 70}")
     print("  GENERATING IEEE TPAMI FIGURES STRICTLY FROM MEASURED JSON LOGS")
     print(f"  Target: {output_dir.resolve()}")
