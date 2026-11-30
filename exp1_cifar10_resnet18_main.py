@@ -33,7 +33,7 @@ import torchvision.transforms as T
 from torch import nn
 from torch.optim.optimizer import Optimizer
 
-from baselines import MuonBaseline
+from baselines import build_benchmark_optimizer, build_benchmark_scheduler
 from fast_vision import make_vision_loader
 from titan_optimizer import TITAN, newton_schulz_orthogonalize
 
@@ -284,7 +284,7 @@ def measure_epoch_condition_numbers(opt: Optimizer, model: nn.Module, opt_name: 
         if opt_name == "titan" and getattr(opt, "matrix_scale", True):
             scale = math.sqrt(max(1.0, mat.shape[0] / max(1, mat.shape[1])))
             orth = orth * scale
-        elif opt_name == "muon":
+        elif opt_name in ("muon", "muon_adamw"):
             scale = math.sqrt(max(1.0, mat.shape[0] / max(1, mat.shape[1])))
             orth = orth * scale
         s_norm = torch.linalg.svdvals(orth)
@@ -300,36 +300,16 @@ def build_scheduler(
     scheduler_type: str,
     epochs: int,
     steps_per_epoch: int,
-    max_lr: float,
+    max_lr: float | None = None,
 ):
-    if scheduler_type == "warmup_cosine":
-        warmup_ep = min(5, max(1, epochs // 10))
-        scheduler = torch.optim.lr_scheduler.LambdaLR(
-            optimizer,
-            lambda e: (
-                (e + 1) / float(warmup_ep)
-                if e < warmup_ep
-                else 0.5
-                * (1.0 + math.cos(math.pi * (e - warmup_ep) / max(1, epochs - warmup_ep)))
-            ),
-        )
-        return scheduler, False
-    if scheduler_type == "cosine":
-        scheduler = torch.optim.lr_scheduler.CosineAnnealingLR(
-            optimizer, T_max=max(1, epochs), eta_min=max_lr * 1e-2
-        )
-        return scheduler, False
-    if scheduler_type == "onecycle":
-        total_steps = max(1, epochs * steps_per_epoch)
-        scheduler = torch.optim.lr_scheduler.OneCycleLR(
-            optimizer,
-            max_lr=max_lr,
-            total_steps=total_steps,
-            pct_start=0.2,
-            cycle_momentum=False,
-        )
-        return scheduler, True
-    return None, False
+    return build_benchmark_scheduler(
+        optimizer,
+        scheduler_type,
+        epochs,
+        steps_per_epoch,
+        max_lr=max_lr,
+        warmup_divisor=10,
+    )
 
 
 def make_optimizer(
@@ -340,58 +320,15 @@ def make_optimizer(
     conv_mode=True,
     hparams: dict | None = None,
 ):
-    k = name.lower()
-    cfg = (hparams or {}).get(k, {})
-    if k == "titan":
-        use_lr = cfg.get("lr", 1e-3) if lr is None else lr
-        use_wd = cfg.get("weight_decay", 0.01) if wd is None else wd
-        beta1 = cfg.get("beta1", cfg.get("beta", 0.9))
-        beta2 = cfg.get("beta2", 0.999)
-        eps = cfg.get("eps", 1e-8)
-        ns_steps = cfg.get("ns_steps", 5)
-        groups = TITAN.build_param_groups(
-            model, weight_decay=use_wd, conv_mode=conv_mode
-        )
-        return TITAN(
-            groups,
-            lr=use_lr,
-            weight_decay=use_wd,
-            betas=(beta1, beta2),
-            eps=eps,
-            ns_steps=ns_steps,
-            conv_mode=conv_mode,
-        )
-    params = model.parameters()
-    if k == "muon":
-        return MuonBaseline(
-            params,
-            lr=cfg.get("lr", 1e-3) if lr is None else lr,
-            weight_decay=cfg.get("weight_decay", 1e-4) if wd is None else wd,
-            beta=cfg.get("beta", 0.95),
-            ns_steps=cfg.get("ns_steps", 5),
-        )
-    if k == "sgd":
-        return torch.optim.SGD(
-            params,
-            lr=cfg.get("lr", 0.1) if lr is None else lr,
-            momentum=cfg.get("momentum", 0.9),
-            weight_decay=cfg.get("weight_decay", 1e-4) if wd is None else wd,
-        )
-    if k == "adam":
-        return torch.optim.Adam(
-            params,
-            lr=cfg.get("lr", 1e-3) if lr is None else lr,
-            weight_decay=cfg.get("weight_decay", 1e-4) if wd is None else wd,
-            betas=(cfg.get("beta1", 0.9), cfg.get("beta2", 0.999)),
-        )
-    if k == "adamw":
-        return torch.optim.AdamW(
-            params,
-            lr=cfg.get("lr", 1e-3) if lr is None else lr,
-            weight_decay=cfg.get("weight_decay", 1e-4) if wd is None else wd,
-            betas=(cfg.get("beta1", 0.9), cfg.get("beta2", 0.999)),
-        )
-    raise ValueError(f"Unknown optimizer: {name}")
+    return build_benchmark_optimizer(
+        name,
+        model,
+        conv_mode=conv_mode,
+        hparams=hparams,
+        lr_override=lr,
+        wd_override=wd,
+        default_sgd_lr=0.1,
+    )
 
 
 # ====================== RESNET-18 ARCHITECTURE ==============================
@@ -738,9 +675,9 @@ def main():
     seeds = [42] if args.quick else [3, 42]
     batch_size = 64 if args.quick else args.batch_size
     optimizers = (
-        ["titan", "adamw"]
+        ["titan", "muon_adamw", "adamw"]
         if args.quick
-        else ["titan", "muon", "adamw", "adam", "sgd"]
+        else ["titan", "muon_adamw", "muon", "adamw", "adam", "sgd"]
     )
 
     device = get_safe_device()
@@ -757,7 +694,7 @@ def main():
     results = {
         "table1": {},
         "acc_curves_seed42": {},
-        "cond_logs": {"unnorm": [], "muon": [], "titan": []},
+        "cond_logs": {"unnorm": [], "muon": [], "muon_adamw": [], "titan": []},
     }
     if args.resume and os.path.exists(out_json):
         try:
@@ -782,8 +719,8 @@ def main():
                 if opt_name == "titan":
                     results["cond_logs"]["titan"] = []
                     results["cond_logs"]["unnorm"] = []
-                elif opt_name == "muon":
-                    results["cond_logs"]["muon"] = []
+                elif opt_name in ("muon", "muon_adamw"):
+                    results["cond_logs"][opt_name] = []
             accs, times, mems, conv_eps, ep90_list = [], [], [], [], []
             for r in range(runs):
                 run_seed = seed + r * 100
@@ -814,13 +751,12 @@ def main():
                     conv_mode=conv_mode,
                     hparams=hparams,
                 )
-                base_lr = opt.param_groups[0]["lr"]
                 sched, step_per_batch = build_scheduler(
                     opt,
                     scheduler_type=args.scheduler,
                     epochs=epochs,
                     steps_per_epoch=len(tr_l),
-                    max_lr=base_lr,
+                    max_lr=None,
                 )
                 scaler = torch.amp.GradScaler(
                     "cuda", init_scale=16384.0, enabled=(device.type == "cuda")
@@ -864,15 +800,15 @@ def main():
                             sched.step()
 
                     if seed == 42 and r == 0 and not args.no_log_spectral:
-                        if opt_name in ("titan", "muon"):
+                        if opt_name in ("titan", "muon", "muon_adamw"):
                             k_unnorm, k_norm = measure_epoch_condition_numbers(
                                 opt, model, opt_name
                             )
                             if opt_name == "titan" and k_norm is not None:
                                 results["cond_logs"]["titan"].append(float(k_norm))
                                 results["cond_logs"]["unnorm"].append(float(k_unnorm))
-                            elif opt_name == "muon" and k_norm is not None:
-                                results["cond_logs"]["muon"].append(float(k_norm))
+                            elif opt_name in ("muon", "muon_adamw") and k_norm is not None:
+                                results["cond_logs"].setdefault(opt_name, []).append(float(k_norm))
 
                     model.eval()
                     c_val, t_val = 0, 0

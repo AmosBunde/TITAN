@@ -63,6 +63,8 @@ def configure_tpami_style():
 COLORS = {
     "TITAN": "#C8102E",
     "Muon": "#E66101",
+    "Muon+AdamW": "#F59E0B",
+    "MUON_ADAMW": "#F59E0B",
     "AdamW": "#128264",
     "Adam": "#457B9D",
     "SGD": "#2B2D42",
@@ -162,6 +164,7 @@ def make_figure_1(out_dir: Path, log_dir: Path = Path(".")):
     # --- Panel (b): Measured Condition Number Trajectory ---
     for opt_key, col, lbl, lw, ls in [
         ("titan", COLORS["TITAN"], "TITAN (Measured)", 2.6, "-"),
+        ("muon_adamw", COLORS["MUON_ADAMW"], "Muon + Aux AdamW", 2.0, "-."),
         ("muon", COLORS["Muon"], "Muon (Measured)", 2.0, "--"),
         ("unnorm", COLORS["Raw_NS"], "Pre-NS Momentum", 1.8, ":"),
     ]:
@@ -203,6 +206,7 @@ def make_figure_2(out_dir: Path, log_dir: Path = Path(".")):
 
     opt_colors = {
         "titan": COLORS["TITAN"],
+        "muon_adamw": COLORS["MUON_ADAMW"],
         "muon": COLORS["Muon"],
         "adamw": COLORS["AdamW"],
         "adam": COLORS["Adam"],
@@ -272,7 +276,7 @@ def make_figure_3(out_dir: Path, log_dir: Path = Path(".")):
     h2, l2 = ax1_twin.get_legend_handles_labels()
     ax1.legend(h1 + h2, l1 + l2, loc="lower right", framealpha=0.92, fontsize=8.0)
 
-    opts_present = [o for o in ["titan", "muon", "adamw", "sgd"] if o in lr_sweep and len(lr_sweep[o]) > 0]
+    opts_present = [o for o in ["titan", "muon_adamw", "muon", "adamw", "sgd"] if o in lr_sweep and len(lr_sweep[o]) > 0]
     if not opts_present:
         opts_present = [o for o, vals in lr_sweep.items() if len(vals) > 0]
     if not opts_present:
@@ -521,8 +525,9 @@ def make_figure_6(out_dir: Path, log_dir: Path = Path(".")):
     fig, ax = plt.subplots(1, 1, figsize=(6.0, 4.2))
     for opt_k, col, ls in [
         ("titan", COLORS["TITAN"], "-"),
+        ("muon_adamw", COLORS["MUON_ADAMW"], "-."),
         ("muon", COLORS["Muon"], "--"),
-        ("adamw", COLORS["AdamW"], "-."),
+        ("adamw", COLORS["AdamW"], ":"),
     ]:
         curve = ppl_curves.get(opt_k, [])
         if curve:

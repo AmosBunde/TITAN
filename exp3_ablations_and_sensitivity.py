@@ -36,7 +36,7 @@ import torchvision.transforms as T
 from torch import nn
 from torch.optim.optimizer import Optimizer
 
-from baselines import MuonBaseline
+from baselines import build_benchmark_optimizer, build_benchmark_scheduler
 from fast_vision import make_vision_loader
 from titan_optimizer import TITAN, all_grads_finite, newton_schulz_orthogonalize
 
@@ -245,36 +245,16 @@ def build_scheduler(
     scheduler_type: str,
     epochs: int,
     steps_per_epoch: int,
-    max_lr: float,
+    max_lr: float | None = None,
 ):
-    if scheduler_type == "warmup_cosine":
-        warmup_ep = min(5, max(1, epochs // 10))
-        scheduler = torch.optim.lr_scheduler.LambdaLR(
-            optimizer,
-            lambda e: (
-                (e + 1) / float(warmup_ep)
-                if e < warmup_ep
-                else 0.5
-                * (1.0 + math.cos(math.pi * (e - warmup_ep) / max(1, epochs - warmup_ep)))
-            ),
-        )
-        return scheduler, False
-    if scheduler_type == "cosine":
-        scheduler = torch.optim.lr_scheduler.CosineAnnealingLR(
-            optimizer, T_max=max(1, epochs), eta_min=max_lr * 1e-2
-        )
-        return scheduler, False
-    if scheduler_type == "onecycle":
-        total_steps = max(1, epochs * steps_per_epoch)
-        scheduler = torch.optim.lr_scheduler.OneCycleLR(
-            optimizer,
-            max_lr=max_lr,
-            total_steps=total_steps,
-            pct_start=0.2,
-            cycle_momentum=False,
-        )
-        return scheduler, True
-    return None, False
+    return build_benchmark_scheduler(
+        optimizer,
+        scheduler_type,
+        epochs,
+        steps_per_epoch,
+        max_lr=max_lr,
+        warmup_divisor=10,
+    )
 
 
 # ====================== MODELS ==============================================
@@ -603,13 +583,12 @@ def save_exp3_publication_figure(output_dir: str, k_sweep: dict, lr_sweep: dict)
 def train_and_eval(
     model, opt, tr_l, te_l, epochs, device, desc="", scheduler_type="warmup_cosine"
 ):
-    max_lr = opt.param_groups[0].get("lr", 1e-3)
     sched, step_per_batch = build_scheduler(
         opt,
         scheduler_type=scheduler_type,
         epochs=epochs,
         steps_per_epoch=len(tr_l),
-        max_lr=max_lr,
+        max_lr=None,
     )
     scaler = torch.amp.GradScaler(
         "cuda", init_scale=16384.0, enabled=(device.type == "cuda")
@@ -692,6 +671,7 @@ def main():
     conv_mode = not args.no_conv_mode
     t_cfg = hparams.get("titan", {})
     m_cfg = hparams.get("muon", {})
+    ma_cfg = hparams.get("muon_adamw", m_cfg)
     a_cfg = hparams.get("adamw", {})
 
     os.makedirs(args.output_dir, exist_ok=True)
@@ -796,18 +776,28 @@ def main():
             ),
         ),
         (
+            "Muon + Aux AdamW",
+            lambda m, lr: build_benchmark_optimizer(
+                "muon_adamw",
+                m,
+                conv_mode=conv_mode,
+                hparams={"muon_adamw": {**ma_cfg, "lr": lr}},
+                lr_override=lr,
+            ),
+        ),
+        (
             "Muon Baseline",
-            lambda m, lr: MuonBaseline(
-                m.parameters(),
-                lr=lr,
-                weight_decay=m_cfg.get("weight_decay", 1e-4),
-                beta=m_cfg.get("beta", 0.95),
-                ns_steps=m_cfg.get("ns_steps", 5),
+            lambda m, lr: build_benchmark_optimizer(
+                "muon",
+                m,
+                conv_mode=conv_mode,
+                hparams={"muon": m_cfg},
+                lr_override=lr,
             ),
         ),
     ]
     if args.quick:
-        variants = [variants[0], variants[1], variants[5]]
+        variants = [variants[0], variants[1], variants[5], variants[6]]
 
     results = {"table4_fmnist": {}, "table4_cifar10": {}, "k_sweep": {}, "lr_sweep": {}}
     if args.resume and os.path.exists(out_json):
@@ -992,7 +982,11 @@ def main():
     # 4. LR-sweep (Fig 3b)
     lrs = [1e-4, 3e-4, 1e-3, 3e-3]
     results["lr_values"] = lrs
-    sweep_opts = ["titan", "adamw"] if args.quick else ["titan", "muon", "adamw"]
+    sweep_opts = (
+        ["titan", "muon_adamw", "adamw"]
+        if args.quick
+        else ["titan", "muon_adamw", "muon", "adamw"]
+    )
     for opt_key in sweep_opts:
         if args.resume and len(results.get("lr_sweep", {}).get(opt_key, [])) == len(lrs):
             print(f"[Exp 3 | Resume] Skipping LR sweep {opt_key}", flush=True)
@@ -1001,32 +995,13 @@ def main():
         for lr_val in lrs:
             torch.manual_seed(42)
             model = ResNet18CIFAR(10).to(device)
-            if opt_key == "titan":
-                opt = TITAN(
-                    TITAN.build_param_groups(
-                        model, weight_decay=t_wd, conv_mode=conv_mode
-                    ),
-                    lr=lr_val,
-                    weight_decay=t_wd,
-                    betas=t_betas,
-                    eps=t_eps,
-                    ns_steps=t_ns,
-                    conv_mode=conv_mode,
-                )
-            elif opt_key == "muon":
-                opt = MuonBaseline(
-                    model.parameters(),
-                    lr=lr_val,
-                    weight_decay=m_cfg.get("weight_decay", 1e-4),
-                    beta=m_cfg.get("beta", 0.95),
-                    ns_steps=m_cfg.get("ns_steps", 5),
-                )
-            else:
-                opt = torch.optim.AdamW(
-                    model.parameters(),
-                    lr=lr_val,
-                    weight_decay=a_cfg.get("weight_decay", 1e-4),
-                )
+            opt = build_benchmark_optimizer(
+                opt_key,
+                model,
+                conv_mode=conv_mode,
+                hparams=hparams,
+                lr_override=lr_val,
+            )
             acc, _ = train_and_eval(
                 model,
                 opt,

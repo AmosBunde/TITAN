@@ -146,9 +146,9 @@ def generate_all_ieee_tpami_figures(base_dir: str = ".", require_logs: bool = Fa
     cond_logs = e1_data.get("cond_logs", {})
     has_cond = cond_logs and any(len(v) > 0 for v in cond_logs.values())
     if has_cond:
-        colors = {"unnorm": "#CC3311", "muon": "#D55E00", "titan": "#00468B"}
-        labels = {"unnorm": "Unnormalized (< 20)", "muon": "Muon Baseline", "titan": "TITAN Normalized (< 4.2)"}
-        for k in ["unnorm", "muon", "titan"]:
+        colors = {"unnorm": "#CC3311", "muon": "#D55E00", "muon_adamw": "#E69F00", "titan": "#00468B"}
+        labels = {"unnorm": "Unnormalized (< 20)", "muon": "Muon Baseline", "muon_adamw": "Muon + Aux AdamW", "titan": "TITAN Normalized (< 4.2)"}
+        for k in ["unnorm", "muon", "muon_adamw", "titan"]:
             if k in cond_logs and len(cond_logs[k]) > 0:
                 vals = np.array(cond_logs[k])
                 ep = np.arange(1, len(vals) + 1)
@@ -175,8 +175,8 @@ def generate_all_ieee_tpami_figures(base_dir: str = ".", require_logs: bool = Fa
     fig2, (ax2_1, ax2_2) = plt.subplots(2, 1, figsize=(4.6, 5.5), dpi=600)
     fig2.subplots_adjust(hspace=0.42, left=0.14, right=0.96, top=0.93, bottom=0.10)
 
-    opt_colors = {"sgd": "#666666", "adam": "#7570B3", "adamw": "#009E73", "muon": "#D55E00", "titan": "#00468B"}
-    opt_styles = {"sgd": ":", "adam": "--", "adamw": "-.", "muon": "-", "titan": "-"}
+    opt_colors = {"sgd": "#666666", "adam": "#7570B3", "adamw": "#009E73", "muon": "#D55E00", "muon_adamw": "#E69F00", "titan": "#00468B"}
+    opt_styles = {"sgd": ":", "adam": "--", "adamw": "-.", "muon": "-", "muon_adamw": "--", "titan": "-"}
 
     # 2(a): CIFAR-10 convergence from Exp 1
     c10_curves = e1_data.get("acc_curves_seed42", e1_data.get("test_acc_curves", {}))
@@ -262,7 +262,7 @@ def generate_all_ieee_tpami_figures(base_dir: str = ".", require_logs: bool = Fa
     # 3(b): LR sensitivity from Exp 3 (dynamically plotted for all tested optimizers and LRs)
     lr_sweep = e3_data.get("lr_sweep", {})
     if lr_sweep and any(len(v) > 0 for v in lr_sweep.values()):
-        opts_lr = [o for o in ["sgd", "adamw", "muon", "titan"] if o in lr_sweep]
+        opts_lr = [o for o in ["sgd", "adamw", "muon", "muon_adamw", "titan"] if o in lr_sweep]
         if not opts_lr:
             opts_lr = list(lr_sweep.keys())
         num_lrs = max(len(lr_sweep[o]) for o in opts_lr)

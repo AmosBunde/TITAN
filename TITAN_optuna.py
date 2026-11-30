@@ -31,7 +31,7 @@ from torch.utils.data import DataLoader
 import torchvision
 import torchvision.transforms as T
 
-from baselines import MuonBaseline
+from baselines import build_benchmark_optimizer, build_benchmark_scheduler
 from fast_vision import make_vision_loader
 from titan_optimizer import TITAN
 
@@ -64,6 +64,16 @@ def suggest_optimizer_params(trial: optuna.Trial, opt_name: str) -> Dict:
                 "beta": trial.suggest_float("beta", 0.80, 0.98),
                 "ns_steps": trial.suggest_int("ns_steps", 2, 5),
                 "eps": trial.suggest_categorical("eps", [1e-8, 1e-7, 1e-6]),
+            }
+        )
+    elif k == "muon_adamw":
+        common.update(
+            {
+                "lr": trial.suggest_float("lr", 2e-4, 3e-2, log=True),
+                "adam_lr": trial.suggest_float("adam_lr", 1e-4, 1e-2, log=True),
+                "weight_decay": trial.suggest_float("weight_decay", 1e-6, 1e-2, log=True),
+                "beta": trial.suggest_float("beta", 0.80, 0.98),
+                "ns_steps": trial.suggest_int("ns_steps", 2, 5),
             }
         )
     elif k == "muon":
@@ -99,49 +109,13 @@ def suggest_optimizer_params(trial: optuna.Trial, opt_name: str) -> Dict:
 def create_tuned_optimizer(
     opt_name: str, model: nn.Module, params_dict: Dict, conv_mode: bool = True
 ) -> Optimizer:
-    k = opt_name.lower()
-    if k == "titan":
-        wd = params_dict["weight_decay"]
-        groups = TITAN.build_param_groups(model, weight_decay=wd, conv_mode=conv_mode)
-        return TITAN(
-            groups,
-            lr=params_dict["lr"],
-            weight_decay=wd,
-            betas=(params_dict["beta"], 0.999),
-            eps=params_dict["eps"],
-            ns_steps=params_dict["ns_steps"],
-            conv_mode=conv_mode,
-        )
-    if k == "muon":
-        return MuonBaseline(
-            model.parameters(),
-            lr=params_dict["lr"],
-            weight_decay=params_dict["weight_decay"],
-            beta=params_dict["beta"],
-            ns_steps=params_dict["ns_steps"],
-        )
-    if k == "adamw":
-        return torch.optim.AdamW(
-            model.parameters(),
-            lr=params_dict["lr"],
-            weight_decay=params_dict["weight_decay"],
-            betas=(params_dict["beta1"], 0.999),
-        )
-    if k == "adam":
-        return torch.optim.Adam(
-            model.parameters(),
-            lr=params_dict["lr"],
-            weight_decay=params_dict["weight_decay"],
-            betas=(params_dict["beta1"], 0.999),
-        )
-    if k == "sgd":
-        return torch.optim.SGD(
-            model.parameters(),
-            lr=params_dict["lr"],
-            momentum=params_dict["momentum"],
-            weight_decay=params_dict["weight_decay"],
-        )
-    raise ValueError(f"Unsupported optimizer: {opt_name}")
+    return build_benchmark_optimizer(
+        opt_name,
+        model,
+        conv_mode=conv_mode,
+        hparams={opt_name.lower(): params_dict},
+        default_sgd_lr=0.1,
+    )
 
 
 # ====================== REPRODUCIBILITY & UTILITIES =========================
@@ -439,36 +413,16 @@ def build_scheduler(
     scheduler_type: str,
     epochs: int,
     steps_per_epoch: int,
-    max_lr: float,
+    max_lr: float | None = None,
 ):
-    if scheduler_type == "warmup_cosine":
-        warmup_ep = min(5, max(1, epochs // 5))
-        scheduler = torch.optim.lr_scheduler.LambdaLR(
-            optimizer,
-            lambda e: (
-                (e + 1) / float(warmup_ep)
-                if e < warmup_ep
-                else 0.5
-                * (1.0 + math.cos(math.pi * (e - warmup_ep) / max(1, epochs - warmup_ep)))
-            ),
-        )
-        return scheduler, False
-    if scheduler_type == "cosine":
-        scheduler = torch.optim.lr_scheduler.CosineAnnealingLR(
-            optimizer, T_max=max(1, epochs), eta_min=max_lr * 1e-2
-        )
-        return scheduler, False
-    elif scheduler_type == "onecycle":
-        total_steps = max(1, epochs * steps_per_epoch)
-        scheduler = torch.optim.lr_scheduler.OneCycleLR(
-            optimizer,
-            max_lr=max_lr,
-            total_steps=total_steps,
-            pct_start=0.2,
-            cycle_momentum=False,
-        )
-        return scheduler, True
-    return None, False
+    return build_benchmark_scheduler(
+        optimizer,
+        scheduler_type,
+        epochs,
+        steps_per_epoch,
+        max_lr=max_lr,
+        warmup_divisor=5,
+    )
 
 
 # ====================== OPTUNA OBJECTIVE & STUDY ============================
@@ -488,6 +442,7 @@ def run_optuna_study_for_dataset(
     conv_mode: bool = True,
     seed: int = 42,
     smoke_test: bool = False,
+    use_pruner: bool = True,
 ) -> Dict:
     if optuna is None or TPESampler is None or MedianPruner is None:
         raise ImportError("Optuna is required to run TITAN_optuna.py (`pip install optuna`).")
@@ -524,7 +479,7 @@ def run_optuna_study_for_dataset(
             optimizer_name, model, cfg, conv_mode=conv_mode
         )
         scheduler, step_per_batch = build_scheduler(
-            optimizer, cfg["scheduler"], search_epochs, len(train_loader), cfg["lr"]
+            optimizer, cfg["scheduler"], search_epochs, len(train_loader), max_lr=None
         )
         criterion = nn.CrossEntropyLoss(label_smoothing=cfg["label_smoothing"])
         scaler = torch.amp.GradScaler("cuda", enabled=amp_enabled)
@@ -567,9 +522,13 @@ def run_optuna_study_for_dataset(
         return best_val_acc
 
     sampler = TPESampler(seed=seed, multivariate=True)
-    pruner = MedianPruner(
-        n_startup_trials=max(3, n_trials // 4),
-        n_warmup_steps=max(2, search_epochs // 3),
+    pruner = (
+        MedianPruner(
+            n_startup_trials=max(5, n_trials // 3),
+            n_warmup_steps=max(2, search_epochs // 2),
+        )
+        if use_pruner
+        else optuna.pruners.NopPruner()
     )
 
     study = optuna.create_study(
@@ -638,7 +597,7 @@ def run_optuna_study_for_dataset(
         best_params["scheduler"],
         final_epochs,
         len(full_train_loader),
-        best_params["lr"],
+        max_lr=None,
     )
     final_criterion = nn.CrossEntropyLoss(
         label_smoothing=best_params["label_smoothing"]
@@ -768,8 +727,8 @@ def parse_args():
     parser.add_argument(
         "--optimizers",
         nargs="+",
-        default=["titan", "muon", "adamw", "adam", "sgd"],
-        choices=["titan", "muon", "adamw", "adam", "sgd"],
+        default=["titan", "muon_adamw", "muon", "adamw", "adam", "sgd"],
+        choices=["titan", "muon_adamw", "muon", "adamw", "adam", "sgd"],
         help="Optimizers to tune with identical trial budget and scheduler family.",
     )
     parser.add_argument(
@@ -843,6 +802,11 @@ def parse_args():
         action="store_true",
         help="Run a quick synthetic offline test to verify all code paths.",
     )
+    parser.add_argument(
+        "--no-prune",
+        action="store_true",
+        help="Disable MedianPruner so every Optuna trial runs to completion.",
+    )
     # Use parse_known_args so Jupyter/Kaggle kernel '-f' flags never trigger errors
     args, _ = parser.parse_known_args()
     return args
@@ -880,6 +844,7 @@ def main():
                 conv_mode=not args.no_conv_mode,
                 seed=args.seed,
                 smoke_test=args.smoke_test,
+                use_pruner=not args.no_prune,
             )
             summary_results[f"{ds_name}_{opt_name}"] = res
             hparams_by_dataset[ds_name][opt_name] = res["best_hyperparameters"]

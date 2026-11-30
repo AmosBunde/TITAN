@@ -23,6 +23,9 @@
   "ns_steps": {
     "feasible_points": [3, 5]
   },
+  "conv_mode": {
+    "feasible_points": [false, true]
+  },
   "label_smoothing": {
     "feasible_points": [0.0, 0.1]
   },

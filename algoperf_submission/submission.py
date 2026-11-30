@@ -59,11 +59,12 @@ except ImportError:  # Allows standalone unit testing without algoperf installed
     spec = _SpecFallback()
     USE_PYTORCH_DDP = False
 
-_SUBMISSION_DIR = str(Path(__file__).resolve().parent)
-_REPO_ROOT = str(Path(__file__).resolve().parent.parent)
-for _path in (_REPO_ROOT, _SUBMISSION_DIR):
-    if _path not in sys.path:
-        sys.path.insert(0, _path)
+_SUBMISSION_DIR = Path(__file__).resolve().parent
+_REPO_ROOT = _SUBMISSION_DIR.parent
+if str(_SUBMISSION_DIR) not in sys.path:
+    sys.path.insert(0, str(_SUBMISSION_DIR))
+if not (_SUBMISSION_DIR / "titan_optimizer.py").is_file() and str(_REPO_ROOT) not in sys.path:
+    sys.path.append(str(_REPO_ROOT))
 
 from titan_optimizer import TITAN  # noqa: E402
 
@@ -148,30 +149,59 @@ def _build_warmup_cosine_scheduler(
     return LambdaLR(optimizer, lr_lambda=_lr_multiplier)
 
 
-def _find_workload_output_params(
+def _strip_wrapper_prefixes(param_name: str) -> str:
+    clean_name = param_name
+    changed = True
+    while changed:
+        changed = False
+        for prefix in ("_orig_mod.", "module."):
+            if clean_name.startswith(prefix):
+                clean_name = clean_name[len(prefix):]
+                changed = True
+    return clean_name
+
+
+def _find_workload_excluded_params(
     workload: spec.Workload,
     model_params: spec.ParameterContainer,
 ) -> List[torch.Tensor]:
-    """Identify workload-declared output parameters across DDP/torch.compile wrappers."""
-    checker = getattr(workload, "is_output_params", None)
-    if not callable(checker) or not hasattr(model_params, "named_parameters"):
+    """Identify workload-declared output or embedding parameters across wrappers."""
+    if not hasattr(model_params, "named_parameters"):
         return []
+    checker = getattr(workload, "is_output_params", None)
+    try:
+        param_types = getattr(workload, "model_params_types", None)
+    except (AttributeError, ValueError, TypeError):
+        param_types = None
+    embedding_type = getattr(getattr(spec, "ParameterType", None), "EMBEDDING", None)
+
     excluded: List[torch.Tensor] = []
+    seen_ids = set()
     for param_name, param in model_params.named_parameters():
-        clean_name = param_name
-        changed = True
-        while changed:
-            changed = False
-            for prefix in ("_orig_mod.", "module."):
-                if clean_name.startswith(prefix):
-                    clean_name = clean_name[len(prefix):]
-                    changed = True
-        try:
-            if checker(param_name) or checker(clean_name):
-                excluded.append(param)
-        except (TypeError, KeyError, ValueError):
-            continue
+        clean_name = _strip_wrapper_prefixes(param_name)
+        is_excluded = False
+        if callable(checker):
+            try:
+                is_excluded = bool(checker(param_name) or checker(clean_name))
+            except (TypeError, KeyError, ValueError):
+                is_excluded = False
+        if not is_excluded and isinstance(param_types, dict) and embedding_type is not None:
+            if param_types.get(param_name) == embedding_type or param_types.get(clean_name) == embedding_type:
+                is_excluded = True
+        if is_excluded and id(param) not in seen_ids:
+            seen_ids.add(id(param))
+            excluded.append(param)
     return excluded
+
+
+_EMBEDDING_EXCLUDE_PATTERNS = (
+    "embedding",
+    "embed_tokens",
+    "token_emb",
+    "pos_emb",
+    "wte",
+    "wpe",
+)
 
 
 def init_optimizer_state(
@@ -202,8 +232,9 @@ def init_optimizer_state(
         conv_mode=conv_mode,
         exclude_embeddings=True,
         exclude_heads=True,
+        exclude_names=_EMBEDDING_EXCLUDE_PATTERNS,
     )
-    output_params = _find_workload_output_params(workload, model_params)
+    output_params = _find_workload_excluded_params(workload, model_params)
     output_ids = {id(p) for p in output_params}
     if output_ids:
         reclassified: List[torch.Tensor] = []
