@@ -34,7 +34,6 @@ from torch.utils.data import DataLoader, TensorDataset
 
 from baselines import build_benchmark_optimizer, build_benchmark_scheduler
 from fast_vision import make_vision_loader
-from titan_optimizer import TITAN
 
 matplotlib.use("Agg")
 

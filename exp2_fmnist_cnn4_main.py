@@ -33,7 +33,6 @@ from torch.optim.optimizer import Optimizer
 
 from baselines import build_benchmark_optimizer, build_benchmark_scheduler
 from fast_vision import make_vision_loader
-from titan_optimizer import TITAN
 
 try:
     from scipy import stats

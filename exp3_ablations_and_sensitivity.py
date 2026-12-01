@@ -674,7 +674,6 @@ def main():
     t_cfg = hparams.get("titan", {})
     m_cfg = hparams.get("muon", {})
     ma_cfg = hparams.get("muon_adamw", m_cfg)
-    a_cfg = hparams.get("adamw", {})
 
     os.makedirs(args.output_dir, exist_ok=True)
     out_json = os.path.join(args.output_dir, "table4_ablation_and_fig3_results.json")

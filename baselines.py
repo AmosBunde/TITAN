@@ -14,6 +14,8 @@ _DEFAULT_EMBEDDING_EXCLUDE_PATTERNS = (
     "embed_tokens",
     "token_emb",
     "pos_emb",
+    "cls_token",
+    "class_token",
     "wte",
     "wpe",
 )
