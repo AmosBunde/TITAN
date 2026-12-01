@@ -42,6 +42,7 @@ FashionMNIST/
 # large binary checkpoints remain ignored above (*.pt, *.pth, *.bin, *.ckpt).
 logs/
 *.log
+!algoperf_submission/dev_verification.log
 .system_generated/
 scratch/
 

@@ -234,9 +234,16 @@ def save_exp4_publication_figure(
         "sgd": "#666666",
         "adamw": "#009E73",
         "muon": "#D55E00",
+        "muon_adamw": "#E69F00",
         "titan": "#00468B",
     }
-    opt_labels = {"sgd": "SGD+Mom", "adamw": "AdamW", "muon": "Muon", "titan": "TITAN "}
+    opt_labels = {
+        "sgd": "SGD+Mom",
+        "adamw": "AdamW",
+        "muon": "Muon",
+        "muon_adamw": "Muon+AdamW",
+        "titan": "TITAN ",
+    }
 
     if table3_res and len(table3_res) >= 2:
         points = []
@@ -253,6 +260,13 @@ def save_exp4_publication_figure(
         y_pts = [p[1] for p in points_sorted]
         ax1.plot(x_pts, y_pts, "--", color="#5B8FD9", lw=1.3, zorder=1)
 
+        pareto_offsets = {
+            "titan": (18, 10),
+            "muon_adamw": (0, -26),
+            "muon": (24, 10),
+            "adamw": (-22, 10),
+            "sgd": (-32, 12),
+        }
         for hrs, acc, mem, col, lbl, k in points:
             size = max(50.0, mem * 50.0) if mem > 0.5 else 90.0
             ax1.scatter(
@@ -269,15 +283,19 @@ def save_exp4_publication_figure(
             ax1.annotate(
                 f"{lbl}\n({hrs:.2f}h, {acc:.2f}%)",
                 xy=(hrs, acc),
-                xytext=(hrs + (0.05 * (max(x_pts) - min(x_pts) + 0.1)), acc - 0.2),
-                fontsize=7.6,
+                xytext=pareto_offsets.get(k, (6, 8)),
+                textcoords="offset points",
+                ha="center",
+                fontsize=7.2,
                 fontweight=("bold" if k == "titan" else "normal"),
             )
 
         ax1.set_title("(a) ResNet-50 Pareto Frontier (CIFAR-10)")
         ax1.set_xlabel("Total Wall-Clock Time to Early Stopping (Hours)")
         ax1.set_ylabel("CIFAR-10 Accuracy (%)")
-        ax1.invert_xaxis()
+        x_pad = max(0.005, (max(x_pts) - min(x_pts)) * 0.22) if len(x_pts) >= 2 else 0.02
+        ax1.set_xlim(max(x_pts) + x_pad, min(x_pts) - x_pad)
+        ax1.set_ylim(min(y_pts) - 1.0, max(y_pts) + 1.9)
         ax1.grid(True, ls="--")
         ax1.legend(loc="lower left", fontsize=7.6)
     else:
@@ -293,13 +311,13 @@ def save_exp4_publication_figure(
     # Panel 4(b): Cross-Architecture Generalization (Strictly real measured outcomes; ZERO hardcoded values)
     r18_dict = {}
     if r18_acc:
-        for k in ["adamw", "muon", "titan"]:
+        for k in ["adamw", "muon", "muon_adamw", "titan"]:
             if k in r18_acc and r18_acc[k] is not None:
                 r18_dict[k] = float(r18_acc[k])
 
     r50_dict = {}
     if table3_res:
-        for k in ["adamw", "muon", "titan"]:
+        for k in ["adamw", "muon", "muon_adamw", "titan"]:
             if (
                 k in table3_res
                 and isinstance(table3_res[k], dict)
@@ -313,7 +331,7 @@ def save_exp4_publication_figure(
         and "wrn28_10_fmnist" in exp5_res
         and isinstance(exp5_res["wrn28_10_fmnist"], dict)
     ):
-        for k in ["adamw", "muon", "titan"]:
+        for k in ["adamw", "muon", "muon_adamw", "titan"]:
             if (
                 k in exp5_res["wrn28_10_fmnist"]
                 and exp5_res["wrn28_10_fmnist"][k] is not None
@@ -323,7 +341,7 @@ def save_exp4_publication_figure(
     vit_dict = {}
     vit_section = exp5_res.get("vit_cifar10", exp5_res.get("vit_b16_cifar10", {}))
     if exp5_res and isinstance(vit_section, dict):
-        for k in ["adamw", "muon", "titan"]:
+        for k in ["adamw", "muon", "muon_adamw", "titan"]:
             if k in vit_section and vit_section[k] is not None:
                 vit_dict[k] = float(vit_section[k])
 
@@ -335,11 +353,12 @@ def save_exp4_publication_figure(
     ]
     active_benchmarks = [(name, d) for name, d in candidate_benchmarks if len(d) > 0]
 
-    w = 0.25
+    w = 0.20
     target_opts = [
-        ("adamw", "AdamW", "#009E73", -w),
-        ("muon", "Muon", "#D55E00", 0.0),
-        ("titan", "TITAN ", "#00468B", w),
+        ("adamw", "AdamW", "#009E73", -1.5 * w),
+        ("muon", "Muon", "#D55E00", -0.5 * w),
+        ("muon_adamw", "Muon+AdamW", "#E69F00", 0.5 * w),
+        ("titan", "TITAN ", "#00468B", 1.5 * w),
     ]
 
     if active_benchmarks:
@@ -366,7 +385,7 @@ def save_exp4_publication_figure(
         if all_vals:
             ax2.set_ylim(max(0.0, min(all_vals) - 2.5), min(100.0, max(all_vals) + 2.5))
         ax2.grid(True, ls="--", axis="y")
-        ax2.legend(loc="upper left", ncol=3, fontsize=7.8)
+        ax2.legend(loc="upper left", ncol=2, fontsize=7.6)
     else:
         ax2.text(
             0.5,
@@ -409,14 +428,17 @@ def save_exp4_publication_figure(
             ax4a.annotate(
                 f"{lbl}\n({hrs:.2f}h, {acc:.2f}%)",
                 xy=(hrs, acc),
-                xytext=(hrs + (0.05 * (max(x_pts) - min(x_pts) + 0.1)), acc - 0.2),
-                fontsize=7.6,
+                xytext=pareto_offsets.get(k, (6, 8)),
+                textcoords="offset points",
+                ha="center",
+                fontsize=7.2,
                 fontweight=("bold" if k == "titan" else "normal"),
             )
         ax4a.set_title("ResNet-50 Pareto Frontier (CIFAR-10)")
         ax4a.set_xlabel("Total Wall-Clock Time to Early Stopping (Hours)")
         ax4a.set_ylabel("CIFAR-10 Accuracy (%)")
-        ax4a.invert_xaxis()
+        ax4a.set_xlim(max(x_pts) + x_pad, min(x_pts) - x_pad)
+        ax4a.set_ylim(min(y_pts) - 1.0, max(y_pts) + 1.9)
         ax4a.grid(True, ls="--")
         ax4a.legend(loc="lower left", fontsize=7.6)
     else:
@@ -533,7 +555,7 @@ def main():
             with open(exp1_json, encoding="utf-8") as f:
                 d1 = json.load(f)
             table1 = d1.get("table1", {})
-            for k in ["adamw", "muon", "titan"]:
+            for k in ["adamw", "muon", "muon_adamw", "titan"]:
                 vals = [
                     seed_dict[k]["acc_mean"]
                     for seed_dict in table1.values()

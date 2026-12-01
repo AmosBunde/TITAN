@@ -1,30 +1,40 @@
 {
   "titan": {
-    "batch_size": 64,
+    "batch_size": 256,
     "scheduler": "onecycle",
-    "label_smoothing": 0.09394989415641891,
-    "lr": 0.017711525604160595,
-    "weight_decay": 0.0002463768595899747,
-    "beta": 0.965937362304161,
-    "ns_steps": 2,
-    "eps": 1e-06
+    "label_smoothing": 0.09659343916592443,
+    "lr": 0.016291591831905483,
+    "weight_decay": 0.009858700002166083,
+    "beta": 0.8547940091019046,
+    "ns_steps": 4,
+    "eps": 1e-07
+  },
+  "muon_adamw": {
+    "batch_size": 64,
+    "scheduler": "cosine",
+    "label_smoothing": 0.015461685944063452,
+    "lr": 0.006196628139695333,
+    "adam_lr": 0.004273542040325294,
+    "weight_decay": 0.0005498937320677864,
+    "beta": 0.8202464243214279,
+    "ns_steps": 5
   },
   "muon": {
-    "batch_size": 64,
-    "scheduler": "onecycle",
-    "label_smoothing": 0.029122914019804193,
-    "lr": 0.0042902019080966886,
-    "weight_decay": 3.6138942712165278e-06,
-    "beta": 0.8525860367363393,
-    "ns_steps": 3
+    "batch_size": 256,
+    "scheduler": "cosine",
+    "label_smoothing": 0.08407401805284323,
+    "lr": 0.004927001951648272,
+    "weight_decay": 1.0234620550100447e-05,
+    "beta": 0.8811726753650615,
+    "ns_steps": 4
   },
   "adamw": {
-    "batch_size": 64,
-    "scheduler": "onecycle",
-    "label_smoothing": 0.08287375091519295,
-    "lr": 0.0005170191786366995,
-    "weight_decay": 1.329652145729951e-05,
-    "beta1": 0.9042696083158248
+    "batch_size": 128,
+    "scheduler": "warmup_cosine",
+    "label_smoothing": 0.08154614284548342,
+    "lr": 0.002592475660475161,
+    "weight_decay": 0.0008241925264876454,
+    "beta1": 0.9271270346685945
   },
   "adam": {
     "batch_size": 64,

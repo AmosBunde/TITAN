@@ -772,8 +772,8 @@ def parse_args():
     parser.add_argument(
         "--num-workers",
         type=int,
-        default=2,
-        help="DataLoader worker processes (2 is recommended on Kaggle).",
+        default=0 if os.name == "nt" else 2,
+        help="DataLoader worker processes (0 on Windows, 2 recommended on Kaggle/Linux).",
     )
     parser.add_argument(
         "--no-amp",

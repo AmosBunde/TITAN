@@ -447,13 +447,19 @@ def save_exp1_publication_figures(output_dir: str, cond_logs: dict, acc_curves: 
 
     has_cond = bool(cond_logs and any(len(v) > 0 for v in cond_logs.values()))
     if has_cond:
-        colors = {"unnorm": "#CC3311", "muon": "#D55E00", "titan": "#00468B"}
+        colors = {
+            "unnorm": "#CC3311",
+            "muon": "#D55E00",
+            "muon_adamw": "#E69F00",
+            "titan": "#00468B",
+        }
         labels = {
             "unnorm": "Unnormalized (< 20)",
             "muon": "Muon Baseline",
+            "muon_adamw": "Muon + Aux AdamW",
             "titan": "TITAN Normalized (< 4.2)",
         }
-        for k in ["unnorm", "muon", "titan"]:
+        for k in ["unnorm", "muon", "muon_adamw", "titan"]:
             if k in cond_logs and len(cond_logs[k]) > 0:
                 vals = np.array(cond_logs[k])
                 ep = np.arange(1, len(vals) + 1)
@@ -539,13 +545,19 @@ def save_exp1_publication_figures(output_dir: str, cond_logs: dict, acc_curves: 
     fig1b, ax1b = plt.subplots(1, 1, figsize=(4.6, 3.2), dpi=600)
     fig1b.subplots_adjust(left=0.14, right=0.96, top=0.90, bottom=0.16)
     if has_cond:
-        colors = {"unnorm": "#CC3311", "muon": "#D55E00", "titan": "#00468B"}
+        colors = {
+            "unnorm": "#CC3311",
+            "muon": "#D55E00",
+            "muon_adamw": "#E69F00",
+            "titan": "#00468B",
+        }
         labels = {
             "unnorm": "Unnormalized (< 20)",
             "muon": "Muon Baseline",
+            "muon_adamw": "Muon + Aux AdamW",
             "titan": "TITAN Normalized (< 4.2)",
         }
-        for k in ["unnorm", "muon", "titan"]:
+        for k in ["unnorm", "muon", "muon_adamw", "titan"]:
             if k in cond_logs and len(cond_logs[k]) > 0:
                 vals = np.array(cond_logs[k])
                 ep = np.arange(1, len(vals) + 1)
@@ -588,6 +600,7 @@ def save_exp1_publication_figures(output_dir: str, cond_logs: dict, acc_curves: 
             "adam": "#7570B3",
             "adamw": "#009E73",
             "muon": "#D55E00",
+            "muon_adamw": "#E69F00",
             "titan": "#00468B",
         }
         styles = {
@@ -595,6 +608,7 @@ def save_exp1_publication_figures(output_dir: str, cond_logs: dict, acc_curves: 
             "adam": "--",
             "adamw": "-.",
             "muon": "-",
+            "muon_adamw": "--",
             "titan": "-",
         }
         for k, curve in acc_curves.items():

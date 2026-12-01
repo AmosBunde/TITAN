@@ -404,7 +404,7 @@ def save_exp3_publication_figure(output_dir: str, k_sweep: dict, lr_sweep: dict)
     # Panel 3(b): LR sensitivity (dynamically plotted for all available optimizers and LRs)
     has_lr = lr_sweep and any(len(v) > 0 for v in lr_sweep.values())
     if has_lr:
-        opts_order = ["adamw", "muon", "titan"]
+        opts_order = ["adamw", "muon", "muon_adamw", "titan"]
         opts_lr = [o for o in opts_order if o in lr_sweep and len(lr_sweep[o]) > 0]
         if not opts_lr:
             opts_lr = [o for o in lr_sweep if len(lr_sweep[o]) > 0]
@@ -430,12 +430,14 @@ def save_exp3_publication_figure(output_dir: str, k_sweep: dict, lr_sweep: dict)
         opt_colors = {
             "adamw": "#009E73",
             "muon": "#D55E00",
+            "muon_adamw": "#E69F00",
             "titan": "#00468B",
             "sgd": "#666666",
         }
         opt_names = {
             "adamw": "AdamW",
             "muon": "Muon",
+            "muon_adamw": "Muon+AdamW",
             "titan": "TITAN",
             "sgd": "SGD",
         }
@@ -782,7 +784,7 @@ def main():
                 m,
                 conv_mode=conv_mode,
                 hparams={"muon_adamw": {**ma_cfg, "lr": lr}},
-                lr_override=lr,
+                lr_override=None,
             ),
         ),
         (
@@ -859,7 +861,12 @@ def main():
         for r in range(runs):
             torch.manual_seed(42 + r * 100)
             model = LeNet5(10).to(device)
-            v_lr = m_cfg.get("lr", 1e-3) if "Muon" in v_name else t_lr
+            if v_name == "Muon + Aux AdamW":
+                v_lr = ma_cfg.get("lr", m_cfg.get("lr", 1e-3))
+            elif "Muon" in v_name:
+                v_lr = m_cfg.get("lr", 1e-3)
+            else:
+                v_lr = t_lr
             acc, sec = train_and_eval(
                 model,
                 opt_fn(model, v_lr),
@@ -928,7 +935,12 @@ def main():
             continue
         torch.manual_seed(42)
         model = ResNet18CIFAR(10).to(device)
-        v_lr = m_cfg.get("lr", 1e-3) if "Muon" in v_name else t_lr
+        if v_name == "Muon + Aux AdamW":
+            v_lr = ma_cfg.get("lr", m_cfg.get("lr", 1e-3))
+        elif "Muon" in v_name:
+            v_lr = m_cfg.get("lr", 1e-3)
+        else:
+            v_lr = t_lr
         acc, sec = train_and_eval(
             model,
             opt_fn(model, v_lr),

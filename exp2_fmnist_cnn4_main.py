@@ -303,6 +303,7 @@ def save_exp2_publication_figure(
         "adam": "#7570B3",
         "adamw": "#009E73",
         "muon": "#D55E00",
+        "muon_adamw": "#E69F00",
         "titan": "#00468B",
     }
     styles = {
@@ -310,6 +311,7 @@ def save_exp2_publication_figure(
         "adam": "--",
         "adamw": "-.",
         "muon": "-",
+        "muon_adamw": "--",
         "titan": "-",
     }
 

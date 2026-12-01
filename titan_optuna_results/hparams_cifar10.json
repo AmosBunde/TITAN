@@ -1,45 +1,55 @@
 {
   "titan": {
-    "batch_size": 64,
-    "scheduler": "cosine",
-    "label_smoothing": 0.009767211400638388,
-    "lr": 0.006165715816410952,
-    "weight_decay": 5.762487216478604e-05,
-    "beta": 0.8219668822720603,
+    "batch_size": 256,
+    "scheduler": "onecycle",
+    "label_smoothing": 0.06233516673232076,
+    "lr": 0.027877222224100568,
+    "weight_decay": 0.0035282049791762857,
+    "beta": 0.8251137483884797,
     "ns_steps": 3,
     "eps": 1e-07
+  },
+  "muon_adamw": {
+    "batch_size": 64,
+    "scheduler": "warmup_cosine",
+    "label_smoothing": 0.025799579548903346,
+    "lr": 0.01882878263357234,
+    "adam_lr": 0.0064364358159733565,
+    "weight_decay": 0.0036561853560797162,
+    "beta": 0.8406162964075982,
+    "ns_steps": 4
   },
   "muon": {
     "batch_size": 64,
     "scheduler": "onecycle",
-    "label_smoothing": 0.029122914019804193,
-    "lr": 0.0042902019080966886,
-    "weight_decay": 3.6138942712165278e-06,
-    "beta": 0.8525860367363393,
-    "ns_steps": 3
+    "label_smoothing": 0.09448053771690172,
+    "lr": 0.02317390232442264,
+    "weight_decay": 5.507819447785624e-05,
+    "beta": 0.9067604298398352,
+    "ns_steps": 4
   },
   "adamw": {
     "batch_size": 64,
     "scheduler": "onecycle",
-    "label_smoothing": 0.08287375091519295,
-    "lr": 0.0005170191786366995,
-    "weight_decay": 1.329652145729951e-05,
-    "beta1": 0.9042696083158248
+    "label_smoothing": 0.08271496748329273,
+    "lr": 0.007278202854268268,
+    "weight_decay": 2.0646643367970368e-05,
+    "beta1": 0.905366982537361
   },
   "adam": {
     "batch_size": 64,
     "scheduler": "onecycle",
-    "label_smoothing": 0.08287375091519295,
-    "lr": 0.0005170191786366995,
-    "weight_decay": 1.329652145729951e-05,
-    "beta1": 0.9042696083158248
+    "label_smoothing": 0.08271496748329273,
+    "lr": 0.007278202854268268,
+    "weight_decay": 2.0646643367970368e-05,
+    "beta1": 0.905366982537361
   },
   "sgd": {
     "batch_size": 64,
     "scheduler": "onecycle",
-    "label_smoothing": 0.08287375091519295,
-    "lr": 0.021544249914593028,
-    "weight_decay": 1.329652145729951e-05,
-    "momentum": 0.8814044124737372
+    "label_smoothing": 0.06684450597294225,
+    "lr": 0.013772446893227668,
+    "weight_decay": 3.3191057860007557e-06,
+    "momentum": 0.8537333026730679
   }
 }

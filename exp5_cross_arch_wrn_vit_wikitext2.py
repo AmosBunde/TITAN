@@ -451,26 +451,26 @@ def save_exp5_publication_figure(
     # Extract strictly real measured outcomes (zero hardcoded numbers)
     r18_dict = {}
     if r18_acc:
-        for k in ["adamw", "muon", "titan"]:
+        for k in ["adamw", "muon", "muon_adamw", "titan"]:
             if k in r18_acc and r18_acc[k] is not None:
                 r18_dict[k] = float(r18_acc[k])
 
     r50_dict = {}
     if r50_acc:
-        for k in ["adamw", "muon", "titan"]:
+        for k in ["adamw", "muon", "muon_adamw", "titan"]:
             if k in r50_acc and r50_acc[k] is not None:
                 r50_dict[k] = float(r50_acc[k])
 
     wrn_dict = {}
     if res and "wrn28_10_fmnist" in res and isinstance(res["wrn28_10_fmnist"], dict):
-        for k in ["adamw", "muon", "titan"]:
+        for k in ["adamw", "muon", "muon_adamw", "titan"]:
             if k in res["wrn28_10_fmnist"] and res["wrn28_10_fmnist"][k] is not None:
                 wrn_dict[k] = float(res["wrn28_10_fmnist"][k])
 
     vit_dict = {}
     vit_section = res.get("vit_cifar10", res.get("vit_b16_cifar10", {})) if res else {}
     if isinstance(vit_section, dict):
-        for k in ["adamw", "muon", "titan"]:
+        for k in ["adamw", "muon", "muon_adamw", "titan"]:
             if k in vit_section and vit_section[k] is not None:
                 vit_dict[k] = float(vit_section[k])
 
@@ -482,11 +482,12 @@ def save_exp5_publication_figure(
     ]
     active_benchmarks = [(name, d) for name, d in candidate_benchmarks if len(d) > 0]
 
-    w = 0.25
+    w = 0.20
     target_opts = [
-        ("adamw", "AdamW", "#009E73", -w),
-        ("muon", "Muon", "#D55E00", 0.0),
-        ("titan", "TITAN ", "#00468B", w),
+        ("adamw", "AdamW", "#009E73", -1.5 * w),
+        ("muon", "Muon", "#D55E00", -0.5 * w),
+        ("muon_adamw", "Muon+AdamW", "#E69F00", 0.5 * w),
+        ("titan", "TITAN ", "#00468B", 1.5 * w),
     ]
 
     if active_benchmarks:
@@ -511,7 +512,7 @@ def save_exp5_publication_figure(
         if all_vals:
             ax.set_ylim(max(0.0, min(all_vals) - 2.5), min(100.0, max(all_vals) + 2.5))
         ax.grid(True, ls="--", axis="y")
-        ax.legend(loc="upper left", ncol=3, fontsize=7.8)
+        ax.legend(loc="upper left", ncol=2, fontsize=7.6)
     else:
         ax.text(
             0.5,
@@ -555,9 +556,14 @@ def save_exp5_ppl_figure(output_dir: str, ppl_curves: dict):
     fig, ax = plt.subplots(1, 1, figsize=(4.6, 3.0), dpi=600)
     fig.subplots_adjust(left=0.14, right=0.96, top=0.88, bottom=0.18)
 
-    colors = {"titan": "#00468B", "muon": "#D55E00", "adamw": "#009E73"}
-    styles = {"titan": "-", "muon": "-", "adamw": "-."}
-    lwidths = {"titan": 2.3, "muon": 1.5, "adamw": 1.5}
+    colors = {
+        "titan": "#00468B",
+        "muon_adamw": "#E69F00",
+        "muon": "#D55E00",
+        "adamw": "#009E73",
+    }
+    styles = {"titan": "-", "muon_adamw": "-.", "muon": "--", "adamw": ":"}
+    lwidths = {"titan": 2.3, "muon_adamw": 1.8, "muon": 1.5, "adamw": 1.5}
 
     for opt_name, ppl_list in ppl_curves.items():
         if not ppl_list:
@@ -632,7 +638,7 @@ def main():
             with open(exp1_file, encoding="utf-8") as f:
                 d = json.load(f)
             table1 = d.get("table1", {})
-            for k in ["adamw", "muon", "titan"]:
+            for k in ["adamw", "muon", "muon_adamw", "titan"]:
                 vals = [
                     seed_dict[k]["acc_mean"]
                     for seed_dict in table1.values()
@@ -649,7 +655,7 @@ def main():
         try:
             with open(exp4_file, encoding="utf-8") as f:
                 d = json.load(f)
-            for k in ["adamw", "muon", "titan"]:
+            for k in ["adamw", "muon", "muon_adamw", "titan"]:
                 if k in d and isinstance(d[k], dict) and "acc" in d[k]:
                     r50_acc[k] = float(d[k]["acc"])
         except (json.JSONDecodeError, OSError):

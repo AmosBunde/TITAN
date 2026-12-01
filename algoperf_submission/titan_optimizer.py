@@ -177,7 +177,8 @@ class TITAN(Optimizer):
             if not p.requires_grad or id(p) in seen:
                 continue
             seen.add(id(p))
-            name_match = any(pat in name for pat in exclude_names)
+            name_lower = name.lower()
+            name_match = any(pat.lower() in name_lower for pat in exclude_names)
             is_matrix_shape = p.ndim == 2 or (conv_mode and p.ndim > 2)
             if is_matrix_shape and id(p) not in excluded_ids and not name_match:
                 matrix_params.append(p)

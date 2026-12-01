@@ -63,10 +63,13 @@ def configure_tpami_style():
 COLORS = {
     "TITAN": "#C8102E",
     "Muon": "#E66101",
+    "MUON": "#E66101",
     "Muon+AdamW": "#F59E0B",
     "MUON_ADAMW": "#F59E0B",
     "AdamW": "#128264",
+    "ADAMW": "#128264",
     "Adam": "#457B9D",
+    "ADAM": "#457B9D",
     "SGD": "#2B2D42",
     "SGD+Mom": "#2B2D42",
     "Raw_NS": "#8D99AE",
@@ -349,12 +352,19 @@ def make_figure_4(out_dir: Path, log_dir: Path = Path(".")):
     if len(points_sorted) >= 2:
         ax1.plot([p[0] for p in points_sorted], [p[1] for p in points_sorted], "--", color="#5B8FD9", linewidth=1.3)
 
+    pareto_offsets = {
+        "TITAN": (10, 12),
+        "MUON_ADAMW": (-4, -22),
+        "MUON": (14, 12),
+        "ADAMW": (-12, 12),
+        "SGD": (-32, 14),
+    }
     for hrs, acc, mem, col, name in points:
         ax1.scatter(hrs, acc, s=mem * 65.0, color=col, edgecolors="#111111", linewidth=1.3, zorder=5)
         ax1.annotate(
             f"{name} ({acc:.2f}%, {hrs:.2f}h)",
             xy=(hrs, acc),
-            xytext=(0, -18 if acc < 90.0 else 12),
+            xytext=pareto_offsets.get(name, (0, -18 if acc < 90.0 else 12)),
             textcoords="offset points",
             ha="center",
             fontsize=7.8,
@@ -368,15 +378,15 @@ def make_figure_4(out_dir: Path, log_dir: Path = Path(".")):
     ax1.set_title(r"(a) Compute–Accuracy Pareto Frontier on ResNet-50", pad=8)
     ax1.set_xlabel("Total Training Time (Hours)")
     ax1.set_ylabel("Top-1 Test Accuracy (%)")
-    x_pad = max(0.005, (max(hrs_vals) - min(hrs_vals)) * 0.18)
+    x_pad = max(0.006, (max(hrs_vals) - min(hrs_vals)) * 0.22)
     ax1.set_xlim(max(hrs_vals) + x_pad, min(hrs_vals) - x_pad)
-    ax1.set_ylim(min(acc_vals) - 1.1, max(acc_vals) + 0.9)
+    ax1.set_ylim(min(acc_vals) - 1.1, max(acc_vals) + 1.1)
     ax1.scatter([], [], s=4.2 * 65.0, color="#AAAAAA", edgecolors="#222222", label="Bubble size = Peak GPU Memory (GB)")
     ax1.legend(loc="lower left", framealpha=0.92, fontsize=8.0)
 
     table1_data = e1.get("table1", {})
     r18_dict = {}
-    for k in ["adamw", "muon", "titan"]:
+    for k in ["adamw", "muon", "muon_adamw", "titan"]:
         vals = [
             seed_dict[k]["acc_mean"]
             for seed_dict in table1_data.values()
@@ -387,18 +397,18 @@ def make_figure_4(out_dir: Path, log_dir: Path = Path(".")):
 
     r50_dict = {
         k: float(e4[k]["acc"])
-        for k in ["adamw", "muon", "titan"]
+        for k in ["adamw", "muon", "muon_adamw", "titan"]
         if k in e4 and isinstance(e4[k], dict) and "acc" in e4[k]
     }
     wrn_dict = {
         k: float(e5["wrn28_10_fmnist"][k])
-        for k in ["adamw", "muon", "titan"]
+        for k in ["adamw", "muon", "muon_adamw", "titan"]
         if isinstance(e5.get("wrn28_10_fmnist"), dict) and e5["wrn28_10_fmnist"].get(k) is not None
     }
     vit_section = e5.get("vit_cifar10", e5.get("vit_b16_cifar10", {}))
     vit_dict = {
         k: float(vit_section[k])
-        for k in ["adamw", "muon", "titan"]
+        for k in ["adamw", "muon", "muon_adamw", "titan"]
         if isinstance(vit_section, dict) and vit_section.get(k) is not None
     }
 
@@ -412,11 +422,12 @@ def make_figure_4(out_dir: Path, log_dir: Path = Path(".")):
     if not active_benchmarks:
         raise ValueError("No cross-architecture accuracy results found across Exp 1, 4, 5.")
 
-    bw = 0.22
+    bw = 0.20
     target_opts = [
-        ("adamw", "AdamW", COLORS["AdamW"], -bw),
-        ("muon", "Muon", COLORS["Muon"], 0.0),
-        ("titan", "TITAN (Ours)", COLORS["TITAN"], bw),
+        ("adamw", "AdamW", COLORS["AdamW"], -1.5 * bw),
+        ("muon", "Muon", COLORS["Muon"], -0.5 * bw),
+        ("muon_adamw", "Muon+AdamW", COLORS["MUON_ADAMW"], 0.5 * bw),
+        ("titan", "TITAN (Ours)", COLORS["TITAN"], 1.5 * bw),
     ]
     arch_names = [b[0] for b in active_benchmarks]
     x_arch = np.arange(len(arch_names))
@@ -442,7 +453,7 @@ def make_figure_4(out_dir: Path, log_dir: Path = Path(".")):
     ax2.set_xticklabels(arch_names, fontsize=8.8)
     if all_accs:
         ax2.set_ylim(max(0.0, min(all_accs) - 5.0), 104.0)
-    ax2.legend(loc="upper right", framealpha=0.92, fontsize=8.0)
+    ax2.legend(loc="upper right", ncol=2, framealpha=0.92, fontsize=7.8)
 
     fig.tight_layout()
     save_publication_figure(fig, out_dir / "fig4_pareto_architectures")

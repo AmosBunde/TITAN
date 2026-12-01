@@ -8,7 +8,7 @@ This self-contained folder implements the MLCommons Algorithmic Efficiency (**Al
 - `submission.py`: Defines `get_batch_size`, `init_optimizer_state`, `update_params`, `prepare_for_eval`, and `data_selection` using single-phase `TITAN` plus a warning-free `LambdaLR` linear warmup + cosine decay schedule.
 - `tuning_search_space.json`: Workload-agnostic external tuning search space applied identically across all AlgoPerf workloads.
 - `requirements.txt`: Dependency declaration for AlgoPerf submission packaging.
-- `dev_verification.log`: Measured output from running `algorithms/submission_checker.py` and `submission_runner.py` on the `mnist` and `cifar` development workloads.
+- `dev_verification.log`: Measured output from running `algorithms/submission_checker.py`, 3 external-tuning trials of `submission_runner.py` on the `mnist` development workload (`--torch_compile=False`), and a Criteo1TB `embedding_chunk_{i}` / output-head parameter-routing verification test. *(Note: running `--workload=cifar` on upstream `mlcommons/algorithmic-efficiency` HEAD currently hits an upstream `AttributeError: module 'algoperf.data_utils' has no attribute 'dataloader_iterator_wrapper'` in `algoperf/workloads/cifar/cifar_pytorch/workload.py`.)*
 
 ## Design Choices Addressed from Review
 1. **Criteo & Raw-Parameter Embeddings:** Beyond `nn.Embedding` modules and `workload.is_output_params`, `init_optimizer_state` passes `exclude_names=("embedding", "embed_tokens", "token_emb", "pos_emb", "wte", "wpe")` and checks `workload.model_params_types == ParameterType.EMBEDDING` so raw parameter chunks (such as `embedding_chunk_{i}` in `criteo1tb_pytorch/models.py`) stay on the adaptive AdamW branch instead of Newton–Schulz orthogonalization.

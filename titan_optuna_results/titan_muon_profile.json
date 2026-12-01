@@ -1,15 +1,19 @@
 {
-  "gpu": "Tesla T4",
+  "gpu": "NVIDIA GeForce RTX 5050 Laptop GPU",
   "timings": {
-    "r18_bs128_titan_no_svd_s": 23.091,
-    "r18_bs128_titan_svd_post_epoch_s": 0.059,
-    "r18_bs128_muon_no_svd_s": 22.691,
-    "r18_bs128_muon_svd_post_epoch_s": 0.0035,
-    "r18_bs128_adamw_no_svd_s": 16.515,
-    "r18_bs256_titan_no_svd_s": 18.045,
-    "r18_bs256_titan_svd_post_epoch_s": 0.0036,
-    "r18_bs256_muon_no_svd_s": 17.919,
-    "r18_bs256_muon_svd_post_epoch_s": 0.0036,
-    "r18_bs256_adamw_no_svd_s": 14.959
+    "r18_bs128_titan_no_svd_s": 22.6196,
+    "r18_bs128_titan_svd_post_epoch_s": 0.00448,
+    "r18_bs128_muon_adamw_no_svd_s": 21.4608,
+    "r18_bs128_muon_adamw_svd_post_epoch_s": 0.00451,
+    "r18_bs128_muon_no_svd_s": 20.4164,
+    "r18_bs128_muon_svd_post_epoch_s": 0.00479,
+    "r18_bs128_adamw_no_svd_s": 12.7417,
+    "r18_bs256_titan_no_svd_s": 17.4492,
+    "r18_bs256_titan_svd_post_epoch_s": 0.00479,
+    "r18_bs256_muon_adamw_no_svd_s": 16.8281,
+    "r18_bs256_muon_adamw_svd_post_epoch_s": 0.00524,
+    "r18_bs256_muon_no_svd_s": 16.166,
+    "r18_bs256_muon_svd_post_epoch_s": 0.00516,
+    "r18_bs256_adamw_no_svd_s": 12.4086
   }
 }

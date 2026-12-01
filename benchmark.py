@@ -317,22 +317,32 @@ def generate_all_ieee_tpami_figures(base_dir: str = ".", require_logs: bool = Fa
         if len(x_pts) >= 2:
             ax4_1.plot(x_pts, y_pts, "--", color="#5B8FD9", lw=1.3, zorder=1)
 
+        pareto_offsets = {
+            "titan": (18, 10),
+            "muon_adamw": (0, -26),
+            "muon": (24, 10),
+            "adamw": (-22, 10),
+            "sgd": (-32, 12),
+        }
         for hrs, acc, mem, col, lbl, k in points:
             size = max(50.0, mem * 50.0) if mem > 0.5 else 90.0
             ax4_1.scatter(hrs, acc, s=size, color=col, edgecolors="#222222", lw=1.2, alpha=0.9, zorder=3, label=f"{lbl} ({mem:.1f}G)")
-            x_span = (max(x_pts) - min(x_pts)) if len(x_pts) >= 2 else 0.05
             ax4_1.annotate(
                 f"{lbl}\n({hrs:.2f}h, {acc:.2f}%)",
                 xy=(hrs, acc),
-                xytext=(hrs + (0.05 * (x_span + 0.01)), acc - 0.2),
-                fontsize=7.6,
+                xytext=pareto_offsets.get(k, (6, 8)),
+                textcoords="offset points",
+                ha="center",
+                fontsize=7.2,
                 fontweight=("bold" if k == "titan" else "normal"),
             )
         ax4_1.set_title("(a) ResNet-50 Pareto Frontier (CIFAR-10)")
         ax4_1.set_xlabel("Total Wall-Clock Time to Early Stopping (Hours)")
         ax4_1.set_ylabel("CIFAR-10 Accuracy (%)")
         if len(x_pts) >= 2:
-            ax4_1.invert_xaxis()
+            x_pad = max(0.005, (max(x_pts) - min(x_pts)) * 0.22)
+            ax4_1.set_xlim(max(x_pts) + x_pad, min(x_pts) - x_pad)
+            ax4_1.set_ylim(min(y_pts) - 1.0, max(y_pts) + 1.9)
         ax4_1.grid(True, ls="--")
         ax4_1.legend(loc="lower left", fontsize=7.6)
     else:
@@ -341,7 +351,7 @@ def generate_all_ieee_tpami_figures(base_dir: str = ".", require_logs: bool = Fa
     # 4(b): Cross-Architecture Generalization strictly from real measured Exp 1, Exp 4, Exp 5 logs
     table1_data = e1_data.get("table1", {})
     r18_dict = {}
-    for k in ["adamw", "muon", "titan"]:
+    for k in ["adamw", "muon", "muon_adamw", "titan"]:
         vals = [
             seed_dict[k]["acc_mean"]
             for seed_dict in table1_data.values()
@@ -352,18 +362,18 @@ def generate_all_ieee_tpami_figures(base_dir: str = ".", require_logs: bool = Fa
 
     r50_dict = {
         k: float(e4_data[k]["acc"])
-        for k in ["adamw", "muon", "titan"]
+        for k in ["adamw", "muon", "muon_adamw", "titan"]
         if k in e4_data and isinstance(e4_data[k], dict) and "acc" in e4_data[k]
     }
     wrn_dict = {
         k: float(e5_data["wrn28_10_fmnist"][k])
-        for k in ["adamw", "muon", "titan"]
+        for k in ["adamw", "muon", "muon_adamw", "titan"]
         if "wrn28_10_fmnist" in e5_data and isinstance(e5_data["wrn28_10_fmnist"], dict) and k in e5_data["wrn28_10_fmnist"] and e5_data["wrn28_10_fmnist"][k] is not None
     }
     vit_section = e5_data.get("vit_cifar10", e5_data.get("vit_b16_cifar10", {}))
     vit_dict = {
         k: float(vit_section[k])
-        for k in ["adamw", "muon", "titan"]
+        for k in ["adamw", "muon", "muon_adamw", "titan"]
         if isinstance(vit_section, dict) and k in vit_section and vit_section[k] is not None
     }
 
@@ -375,11 +385,12 @@ def generate_all_ieee_tpami_figures(base_dir: str = ".", require_logs: bool = Fa
     ]
     active_benchmarks = [(name, d) for name, d in candidate_benchmarks if len(d) > 0]
 
-    w = 0.25
+    w = 0.20
     target_opts = [
-        ("adamw", "AdamW", "#009E73", -w),
-        ("muon", "Muon", "#D55E00", 0.0),
-        ("titan", "TITAN (Ours)", "#00468B", w),
+        ("adamw", "AdamW", "#009E73", -1.5 * w),
+        ("muon", "Muon", "#D55E00", -0.5 * w),
+        ("muon_adamw", "Muon+AdamW", "#E69F00", 0.5 * w),
+        ("titan", "TITAN (Ours)", "#00468B", 1.5 * w),
     ]
 
     if active_benchmarks:
@@ -397,7 +408,7 @@ def generate_all_ieee_tpami_figures(base_dir: str = ".", require_logs: bool = Fa
         if all_accs:
             ax4_2.set_ylim(max(0.0, min(all_accs) - 2.5), min(100.0, max(all_accs) + 2.5))
         ax4_2.grid(True, ls="--", axis="y")
-        ax4_2.legend(loc="upper left", ncol=3, fontsize=7.8)
+        ax4_2.legend(loc="upper left", ncol=2, fontsize=7.6)
     else:
         ax4_2.text(0.5, 0.5, "Cross-Architecture Generalization\n(Awaiting real experimental run results from Exp 1, 4, 5)", ha="center", va="center", transform=ax4_2.transAxes, fontsize=8.5)
         ax4_2.set_title("(b) Cross-Architecture Generalization")
@@ -438,7 +449,7 @@ def generate_all_ieee_tpami_figures(base_dir: str = ".", require_logs: bool = Fa
     fig1b, ax_1b = plt.subplots(1, 1, figsize=(4.6, 3.2), dpi=600)
     fig1b.subplots_adjust(left=0.14, right=0.96, top=0.90, bottom=0.16)
     if has_cond:
-        for k in ["unnorm", "muon", "titan"]:
+        for k in ["unnorm", "muon", "muon_adamw", "titan"]:
             if k in cond_logs and len(cond_logs[k]) > 0:
                 vals = np.array(cond_logs[k])
                 ep = np.arange(1, len(vals) + 1)
@@ -569,19 +580,21 @@ def generate_all_ieee_tpami_figures(base_dir: str = ".", require_logs: bool = Fa
         for hrs, acc, mem, col, lbl, k in points:
             size = max(50.0, mem * 50.0) if mem > 0.5 else 90.0
             ax_4a.scatter(hrs, acc, s=size, color=col, edgecolors="#222222", lw=1.2, alpha=0.9, zorder=3, label=f"{lbl} ({mem:.1f}G)")
-            x_span = (max(x_pts) - min(x_pts)) if len(x_pts) >= 2 else 0.05
             ax_4a.annotate(
                 f"{lbl}\n({hrs:.2f}h, {acc:.2f}%)",
                 xy=(hrs, acc),
-                xytext=(hrs + (0.05 * (x_span + 0.01)), acc - 0.2),
-                fontsize=7.6,
+                xytext=pareto_offsets.get(k, (6, 8)),
+                textcoords="offset points",
+                ha="center",
+                fontsize=7.2,
                 fontweight=("bold" if k == "titan" else "normal"),
             )
         ax_4a.set_title("ResNet-50 Pareto Frontier (CIFAR-10)")
         ax_4a.set_xlabel("Total Wall-Clock Time to Early Stopping (Hours)")
         ax_4a.set_ylabel("CIFAR-10 Accuracy (%)")
         if len(x_pts) >= 2:
-            ax_4a.invert_xaxis()
+            ax_4a.set_xlim(max(x_pts) + x_pad, min(x_pts) - x_pad)
+            ax_4a.set_ylim(min(y_pts) - 1.0, max(y_pts) + 1.9)
         ax_4a.grid(True, ls="--")
         ax_4a.legend(loc="lower left", fontsize=7.6)
     else:
@@ -607,7 +620,7 @@ def generate_all_ieee_tpami_figures(base_dir: str = ".", require_logs: bool = Fa
         if all_accs:
             ax_4b.set_ylim(max(0.0, min(all_accs) - 2.5), min(100.0, max(all_accs) + 2.5))
         ax_4b.grid(True, ls="--", axis="y")
-        ax_4b.legend(loc="upper left", ncol=3, fontsize=7.8)
+        ax_4b.legend(loc="upper left", ncol=2, fontsize=7.6)
     else:
         ax_4b.text(0.5, 0.5, "Cross-Architecture Generalization\n(Awaiting real experimental run results from Exp 1, 4, 5)", ha="center", va="center", transform=ax_4b.transAxes, fontsize=8.5)
         ax_4b.set_title("Cross-Architecture Generalization")
@@ -624,7 +637,7 @@ def generate_all_ieee_tpami_figures(base_dir: str = ".", require_logs: bool = Fa
     fig5.subplots_adjust(left=0.14, right=0.96, top=0.88, bottom=0.18)
     ppl_curves = e5_data.get("wikitext2_ppl_curves", {})
     if ppl_curves and any(len(v) > 0 for v in ppl_curves.values()):
-        for opt_k in ["adamw", "muon", "titan"]:
+        for opt_k in ["adamw", "muon", "muon_adamw", "titan"]:
             if opt_k in ppl_curves and len(ppl_curves[opt_k]) > 0:
                 p_curve = ppl_curves[opt_k]
                 ax5.plot(
